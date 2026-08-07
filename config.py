@@ -1,0 +1,70 @@
+"""Central configuration for the autonomous drone simulation."""
+import numpy as np
+
+# ---------------------------------------------------------------- simulation
+SIM_HZ = 240              # physics steps per second
+CAMERA_HZ = 10            # camera render + mapping rate
+PLANNER_HZ = 2            # replanning rate
+GRAVITY = 9.81
+
+# ---------------------------------------------------------------- airframe
+MASS = 0.9                # kg
+ARM_LENGTH = 0.15         # m, motor distance from center
+INERTIA = np.array([0.008, 0.008, 0.015])   # kg m^2, diagonal
+MAX_MOTOR_THRUST = 6.0    # N per motor -> thrust/weight ~2.7
+TORQUE_TO_THRUST = 0.016  # km/kf, yaw torque per newton of thrust
+LINEAR_DRAG = 0.15        # N per (m/s)
+BODY_RADIUS = 0.35        # m, used for obstacle inflation
+
+# ---------------------------------------------------------------- controller
+# Cascaded: position -> velocity -> attitude (SO(3)) -> body rates -> motors
+KP_POS = np.array([1.2, 1.2, 1.6])
+KP_VEL = np.array([3.2, 3.2, 5.0])
+KI_VEL = np.array([0.4, 0.4, 1.2])
+KP_ATT = np.array([9.0, 9.0, 3.0])
+KP_RATE = np.array([22.0, 22.0, 8.0])
+
+MAX_SPEED_XY = 3.0        # m/s
+MAX_SPEED_Z = 1.5         # m/s
+MAX_TILT = np.deg2rad(30)
+VEL_I_LIMIT = 3.0
+
+# ---------------------------------------------------------------- camera
+CAM_WIDTH = 160
+CAM_HEIGHT = 120
+CAM_FOV = 75.0            # vertical FOV, degrees
+CAM_NEAR = 0.08
+CAM_FAR = 18.0
+CAM_PITCH = np.deg2rad(-8.0)   # slight downward tilt
+CAM_MAX_RANGE = 14.0      # trusted sensing range for mapping
+
+# ---------------------------------------------------------------- mapping
+MAP_SIZE = 60.0           # metres, square, centred on origin
+MAP_RES = 0.25            # metres per cell
+LOGODDS_HIT = 0.85
+LOGODDS_MISS = 0.35
+LOGODDS_MIN = -4.0
+LOGODDS_MAX = 6.0
+OCC_THRESH = 0.7          # logodds above this -> occupied
+FREE_THRESH = -0.7        # logodds below this -> free
+# rays steeper than this are discarded (they hit ground, not walls)
+MAX_RAY_ELEVATION = np.deg2rad(12.0)
+MIN_OBSTACLE_HEIGHT = 0.40   # m, hits below this are the ground, not a wall
+MIN_MAPPING_ALTITUDE = 0.60  # m, don't map while sitting on the pad
+
+# ---------------------------------------------------------------- exploration
+FRONTIER_MIN_CLUSTER = 4      # cells
+FRONTIER_SIZE_WEIGHT = 1.2    # utility = size*w - distance
+GOAL_REACHED_RADIUS = 1.2     # m
+WAYPOINT_LOOKAHEAD = 1.5      # m
+CRUISE_ALTITUDE = 2.0         # m
+
+# ---------------------------------------------------------------- world
+WORLD_HALF_EXTENT = 25.0   # metres from origin to boundary wall
+N_BUILDINGS = 18
+WORLD_SEED = 7
+HOME = np.array([0.0, 0.0, 0.0])
+
+# ---------------------------------------------------------------- llm
+LLM_MODEL = "claude-sonnet-5"
+LLM_MAX_TOKENS = 400
