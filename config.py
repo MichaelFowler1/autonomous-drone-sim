@@ -38,6 +38,23 @@ CAM_FAR = 18.0
 CAM_PITCH = np.deg2rad(-8.0)   # slight downward tilt
 CAM_MAX_RANGE = 14.0      # trusted sensing range for mapping
 
+# Which renderer produces the onboard frames. "pybullet" keeps the repo
+# standalone (no Unreal install needed); "colosseum" pulls photorealistic
+# frames from UE5 over RPC and falls back to pybullet if it can't connect.
+CAMERA_BACKEND = "pybullet"     # "pybullet" | "colosseum"
+
+# ---------------------------------------------------------------- colosseum
+COLOSSEUM_IP = "127.0.0.1"
+COLOSSEUM_PORT = 41451
+COLOSSEUM_VEHICLE = "Drone1"
+COLOSSEUM_CAMERA = "0"
+COLOSSEUM_TIMEOUT = 30         # s, RPC timeout
+# Unreal measures NED from the PlayerStart. If the UE level's origin doesn't
+# line up with this sim's origin, put the sim-frame offset here.
+COLOSSEUM_ORIGIN_OFFSET = np.array([0.0, 0.0, 0.0])
+# Cap the render thread so it can't monopolise the GPU. 0 = uncapped.
+COLOSSEUM_MAX_FPS = 30
+
 # ---------------------------------------------------------------- mapping
 MAP_SIZE = 60.0           # metres, square, centred on origin
 MAP_RES = 0.25            # metres per cell

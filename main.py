@@ -100,7 +100,10 @@ def main():
             # ---- perception
             if step % cam_every == 0:
                 rgb, depth = drone.render_camera()
-                eye, fwd, up, right = drone.camera_basis()
+                # Pair the image with the pose it was rendered from, not a
+                # fresh one -- an async renderer's newest frame is already a
+                # little old, and mixing the two smears the map.
+                eye, fwd, up, right = drone.frame_basis()
                 if eye[2] > C.MIN_MAPPING_ALTITUDE:
                     grid.update(depth, eye, fwd, up, right)
                 ap_.update_perception(depth, eye, fwd, up, right)
@@ -144,6 +147,10 @@ def main():
                 return out
             viz.cv2.imwrite(args.snapshot, _np.hstack([_pad(mv), _pad(cv)]))
             print(f"[sim] snapshot -> {args.snapshot}")
+        cs = drone.camera.stats()
+        if cs.get("backend") != "pybullet":
+            print(f"[camera] {cs}")
+        drone.close_camera()
         cmdr.stop()
         if windows:
             viz.close()

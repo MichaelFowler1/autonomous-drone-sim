@@ -2,6 +2,7 @@
 import numpy as np
 import pybullet as p
 
+import camera_backends
 import config as C
 
 
@@ -56,6 +57,8 @@ class Quadrotor:
         self.dt = 1.0 / C.SIM_HZ
         self.last_motors = np.zeros(4)
         self.armed = False
+        self._camera = None       # render backend, built lazily
+        self.last_frame = None
 
     # ------------------------------------------------------------------ setup
     def _spawn(self, pos):
@@ -207,28 +210,44 @@ class Quadrotor:
         right = np.cross(fwd, up)
         return eye, fwd, up, right
 
+    @property
+    def camera(self):
+        """The render backend, built on first use.
+
+        Lazy so that constructing a Quadrotor never reaches out to Unreal --
+        only a drone that actually renders pays that cost.
+        """
+        if self._camera is None:
+            self._camera = camera_backends.make_camera(self.client)
+        return self._camera
+
+    def render_frame(self, renderer=None):
+        """Render and return the full Frame (image plus the pose it used)."""
+        cam = self.camera
+        if renderer is not None and isinstance(
+                cam, camera_backends.PyBulletCamera):
+            cam.renderer = renderer
+        self.last_frame = cam.render(*self.camera_basis())
+        return self.last_frame
+
     def render_camera(self, renderer=None):
         """Render the onboard camera. Returns (rgb HxWx3 uint8, depth HxW metres)."""
-        eye, fwd, up, _ = self.camera_basis()
-        view = p.computeViewMatrix(
-            cameraEyePosition=list(eye),
-            cameraTargetPosition=list(eye + fwd),
-            cameraUpVector=list(up),
-        )
-        aspect = C.CAM_WIDTH / C.CAM_HEIGHT
-        proj = p.computeProjectionMatrixFOV(
-            fov=C.CAM_FOV, aspect=aspect, nearVal=C.CAM_NEAR, farVal=C.CAM_FAR)
-        if renderer is None:
-            renderer = p.ER_TINY_RENDERER
-        w, h, rgba, depth_buf, _ = p.getCameraImage(
-            C.CAM_WIDTH, C.CAM_HEIGHT,
-            viewMatrix=view, projectionMatrix=proj,
-            renderer=renderer,
-            flags=p.ER_NO_SEGMENTATION_MASK,
-            physicsClientId=self.client,
-        )
-        rgb = np.reshape(np.array(rgba, dtype=np.uint8), (h, w, 4))[:, :, :3]
-        zbuf = np.reshape(np.array(depth_buf, dtype=np.float32), (h, w))
-        near, far = C.CAM_NEAR, C.CAM_FAR
-        depth = far * near / (far - (far - near) * zbuf)
-        return rgb, depth
+        f = self.render_frame(renderer)
+        return f.rgb, f.depth
+
+    def frame_basis(self):
+        """The camera basis the most recent frame was rendered from.
+
+        Identical to `camera_basis()` for the synchronous PyBullet renderer.
+        For Colosseum the newest frame is a few tens of milliseconds old, and
+        mapping it against the drone's *current* pose would smear the grid --
+        so mapping should pair a frame with this, not with a fresh pose.
+        """
+        if self.last_frame is None:
+            return self.camera_basis()
+        return self.last_frame.basis
+
+    def close_camera(self):
+        if self._camera is not None:
+            self._camera.close()
+            self._camera = None
