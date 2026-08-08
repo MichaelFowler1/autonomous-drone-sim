@@ -98,7 +98,19 @@ HOME = np.array([0.0, 0.0, 0.0])
 
 # ---------------------------------------------------------------- llm
 LLM_MAX_TOKENS = 400
-LLM_TIMEOUT = 20          # s, per request
+# Measured on an idle RTX 3080, qwen2.5:7b answers a command in ~330 ms
+# (worst case ~900 ms). It climbs to 18-20 s when something else is using the
+# GPU -- a game, or a heavy renderer. 12 s is set so contention degrades to
+# the instant keyword parser instead of leaving the operator waiting.
+LLM_TIMEOUT = 12          # s, per request
+
+# Vision is a different workload: the image has to be encoded, the reply is
+# longer, and locally the vision model usually has to be swapped into VRAM
+# first because two 7B models don't fit on a 10 GB card together. Measured on
+# an idle 3080: 25 s on the swap, 1.1 s once resident. `what do you see` is an
+# occasional, operator-initiated request and the drone keeps flying while it
+# runs, so it gets a much longer leash than command parsing.
+LLM_VISION_TIMEOUT = 90   # s
 
 # Which service interprets plain-English commands. "auto" takes the first one
 # below that has a usable key (or, for ollama, a reachable server) and falls

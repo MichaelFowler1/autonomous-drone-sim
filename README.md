@@ -284,9 +284,31 @@ ollama pull qwen2.5:7b && ollama pull llava:7b
 model can't read the camera frame, which is why they're configured separately.
 Ollama loads whichever is needed and swaps them, so a 10GB card is fine.
 
+Measured on an idle RTX 3080:
+
+| | |
+|---|---|
+| Command parsing (`qwen2.5:7b`) | **~330 ms** median, 900 ms worst |
+| Command accuracy | 10/10 on varied phrasings, no fallbacks |
+| Vision, model already resident | **1.1 s** |
+| Vision, cold (swap into VRAM) | **25 s** |
+
+Those numbers assume the GPU is yours. Sharing it with a game pushed command
+parsing to 18–20 s, which is why `LLM_TIMEOUT` is 12 s: under contention it
+degrades to the instant keyword parser rather than leaving you waiting.
+`LLM_VISION_TIMEOUT` is separate and much longer, because the VRAM swap alone
+can take 25 s and the drone keeps flying throughout.
+
 The provider check verifies the model is actually pulled, not just that the
 server is up: a running Ollama with nothing in it reports exactly that instead
 of failing on your first command.
+
+**On local vision quality.** `llava:7b` reliably identifies buildings, trees
+and colours but will invent details that aren't there. If `what do you see`
+matters to you, Gemini's free tier is a much stronger vision model for the
+cost of a key. One caveat learned the hard way: don't tell a small vision model
+what's in the shot. An earlier prompt listed the scene contents as context and
+llava simply echoed the list back instead of looking at the image.
 
 ### Free tiers drift
 

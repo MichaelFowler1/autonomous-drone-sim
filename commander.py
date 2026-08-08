@@ -100,9 +100,30 @@ def keyword_parse(text):
 
 
 # ------------------------------------------------------------------------- LLM
-SCENE_HINT = ("This is the forward camera of a drone flying over a simulated "
-              "city of textured buildings with trees, lamp posts and parked "
-              "cars on the streets. ")
+# Deliberately says nothing about what is IN the shot. An earlier version
+# listed the contents ("buildings, trees, lamp posts, parked cars") as helpful
+# context; Claude used it as framing, but a 7B local vision model just echoed
+# the list straight back instead of looking at the image. Give the viewpoint,
+# never the answer.
+SCENE_HINT = "This is the forward-facing camera of a small drone in flight. "
+DEFAULT_LOOK = ("Describe what is actually visible in the image, in two "
+                "sentences. Name the structures and objects you can see and "
+                "roughly where they are.")
+
+
+def _console_safe(text):
+    """Strip anything the terminal's codepage can't encode.
+
+    Models happily return em dashes and smart quotes; a Windows console
+    running cp1252 raises UnicodeEncodeError on those, which would take down
+    the print in main.py mid-flight. Losing a glyph beats losing the session.
+    """
+    enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+    try:
+        text.encode(enc)
+        return text
+    except (UnicodeEncodeError, LookupError):
+        return text.encode(enc, "replace").decode(enc, "replace")
 
 
 def _frame_to_png_b64(rgb, size=(640, 480)):
@@ -183,8 +204,9 @@ class AnthropicBackend(_Backend):
             print(f"[commander] LLM parse failed ({e}); falling back.")
         return None
 
-    def describe_view(self, rgb, question="What do you see? Two sentences max."):
+    def describe_view(self, rgb, question=None):
         try:
+            question = question or DEFAULT_LOOK
             b64 = _frame_to_png_b64(rgb)
             msg = self.client.messages.create(
                 model=self.model,
@@ -195,7 +217,8 @@ class AnthropicBackend(_Backend):
                     {"type": "text", "text": SCENE_HINT + question},
                 ]}],
             )
-            return "".join(b.text for b in msg.content if b.type == "text").strip()
+            return _console_safe(
+                "".join(b.text for b in msg.content if b.type == "text").strip())
         except Exception as e:
             return f"(vision call failed: {e})"
 
@@ -258,7 +281,7 @@ class OpenAICompatBackend(_Backend):
         return any(m == want or m.split(":")[0] == want.split(":")[0]
                    for m in models)
 
-    def _post(self, payload):
+    def _post(self, payload, timeout=None):
         req = urllib.request.Request(
             self.base + "/chat/completions",
             data=json.dumps(payload).encode(),
@@ -266,24 +289,24 @@ class OpenAICompatBackend(_Backend):
                      **({"Authorization": f"Bearer {self.key}"} if self.key else {})},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=C.LLM_TIMEOUT) as r:
+        with urllib.request.urlopen(req, timeout=timeout or C.LLM_TIMEOUT) as r:
             body = json.loads(r.read().decode())
         return body["choices"][0]["message"]["content"] or ""
 
-    def _chat(self, messages, max_tokens, want_json, model=None):
+    def _chat(self, messages, max_tokens, want_json, model=None, timeout=None):
         payload = {"model": model or self.model, "messages": messages,
                    "max_tokens": max_tokens}
         if want_json and not self._no_json_mode:
             payload["response_format"] = {"type": "json_object"}
         try:
-            return self._post(payload)
+            return self._post(payload, timeout)
         except urllib.error.HTTPError as e:
             # Not every free endpoint supports JSON mode. Drop it and retry
             # once rather than losing the command.
             if want_json and not self._no_json_mode and e.code in (400, 404, 422):
                 self._no_json_mode = True
                 payload.pop("response_format", None)
-                return self._post(payload)
+                return self._post(payload, timeout)
             raise
 
     def parse(self, text, context):
@@ -298,20 +321,22 @@ class OpenAICompatBackend(_Backend):
             print(f"[commander] LLM parse failed ({e}); falling back.")
         return None
 
-    def describe_view(self, rgb, question="What do you see? Two sentences max."):
+    def describe_view(self, rgb, question=None):
         if not self.vision:
             hint = (f" Pull one with: ollama pull {self.vision_model}"
                     if self.vision_model else
                     " Set LLM_PROVIDER to a vision model -- gemini is the free one.")
             return f"({self.name} has no vision model available.{hint})"
         try:
+            question = question or DEFAULT_LOOK
             b64 = _frame_to_png_b64(rgb)
             raw = self._chat([{"role": "user", "content": [
                 {"type": "text", "text": SCENE_HINT + question},
                 {"type": "image_url",
                  "image_url": {"url": f"data:image/png;base64,{b64}"}},
-            ]}], 300, want_json=False, model=self.vision_model or self.model)
-            return raw.strip()
+            ]}], 300, want_json=False, model=self.vision_model or self.model,
+                timeout=C.LLM_VISION_TIMEOUT)
+            return _console_safe(raw.strip())
         except Exception as e:
             return f"(vision call failed: {e})"
 
