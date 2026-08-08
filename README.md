@@ -241,6 +241,53 @@ model at fp16, which wants roughly 14 GB on its own. Either quantise it to
 4-bit or keep the vision calls on the API, which is what `commander.py`
 already does.
 
+### What happened when it was actually run
+
+The backend was written against the API docs and then tested against a real
+prebuilt Colosseum **Blocks** build. It works — and the trip turned up four
+things worth writing down, because none of them appear in the documentation.
+
+**It connects and it's fast enough.** Pose mirroring, `Scene` + `DepthPlanar`
+capture, and the far-plane clamp all behaved: Unreal reports `65504` (float16
+max) for sky, which the backend clamps to `CAM_FAR` exactly as designed.
+Frames came back in **~100 ms**, which is 10 fps — precisely the `CAMERA_HZ`
+the mapper wants.
+
+**`settings.json` in `Documents\AirSim` was ignored.** The running sim kept its
+built-in defaults: vehicle `SimpleFlight` instead of `Drone1`, and 256×144
+instead of the configured 160×120 — a 16:9 frame where the mapper expects 4:3,
+which would have quietly broken the FOV correspondence. Passing the path
+explicitly is what made it load:
+
+```
+Blocks.exe -settings="%USERPROFILE%\Documents\AirSim\settings.json"
+```
+
+**The camera sees the drone's own body.** Because the backend mirrors the
+*camera* pose rather than the airframe pose, the vehicle origin lands exactly
+where the camera is and its mesh fills the frame. Fixed by sitting the body
+`COLOSSEUM_CAM_OFFSET` behind the camera and pushing the camera the same
+distance forward in `settings.json`, so the two cancel.
+
+**Capturing images crashes UE5 with Nanite on.** This is the serious one:
+
+```
+Assertion failed: !AsyncState.bUpdateActive
+  NaniteStreamingManager.cpp:1662
+  Nanite::FStreamingManager::BeginAsyncUpdate()
+  FDeferredShadingSceneRenderer::Render()
+  UpdateSceneCaptureContentMobile_RenderThread()
+```
+
+AirSim grabs frames through a SceneCapture component, and that collides with
+Nanite's streaming manager. Forcing `-dx11` avoids it — D3D11 can't run Nanite
+at all — but it also loses Lumen, and the scene renders essentially unlit.
+Keeping D3D12 and disabling Nanite by console variable survived one capture
+and died on the second.
+
+So on this build the choice is *stable but unlit* or *lit but crashes*. Worth
+knowing before committing a weekend to it.
+
 ### Checking the swap
 
 ```bash

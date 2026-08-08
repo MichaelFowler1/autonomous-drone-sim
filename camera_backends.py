@@ -310,7 +310,11 @@ def colosseum_settings():
                 "Cameras": {
                     C.COLOSSEUM_CAMERA: {
                         "CaptureSettings": cap,
-                        "X": 0.0, "Y": 0.0, "Z": 0.0,
+                        # Forward of the body by the same amount the backend
+                        # sits the body back, so the two cancel and the camera
+                        # ends up exactly where the sim's camera_basis() says,
+                        # with the airframe behind it instead of in shot.
+                        "X": C.COLOSSEUM_CAM_OFFSET, "Y": 0.0, "Z": 0.0,
                         "Pitch": 0.0, "Roll": 0.0, "Yaw": 0.0,
                     }
                 },
@@ -422,7 +426,12 @@ class ColosseumCamera(CameraBackend):
         """Mirror the pose into Unreal and pull one frame back. Blocking."""
         airsim = self._airsim
         t0 = time.time()
-        pos, quat = sim_basis_to_ned_pose(eye, fwd, up, right,
+        # Sit the airframe back along the view direction so its own mesh isn't
+        # the only thing in frame. Verified against a real Blocks build: with
+        # zero offset the vehicle body fills the shot.
+        body_eye = (np.asarray(eye, dtype=np.float64)
+                    - C.COLOSSEUM_CAM_OFFSET * np.asarray(fwd, dtype=np.float64))
+        pos, quat = sim_basis_to_ned_pose(body_eye, fwd, up, right,
                                           self.origin_offset)
         pose = airsim.Pose(
             airsim.Vector3r(float(pos[0]), float(pos[1]), float(pos[2])),

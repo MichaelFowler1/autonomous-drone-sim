@@ -254,11 +254,16 @@ if not LIVE:
           "whatever pose it is handed")
 
     # 3. Sanity: the stand-in genuinely depends on the pose it receives.
-    far_pose = Pose(Vector3r(WALL_DISTANCE - 1.0, 0.0, -2.0), Quaternionr(0, 0, 0, 1))
+    #    The pose given is the AIRFRAME's; the camera is mounted
+    #    COLOSSEUM_CAM_OFFSET ahead of it, so place the body back by that much
+    #    to put the camera exactly 1 m off the wall. Getting 1 m back proves
+    #    the mount is modelled on both sides rather than cancelling by luck.
+    body_x = WALL_DISTANCE - 1.0 - C.COLOSSEUM_CAM_OFFSET
+    far_pose = Pose(Vector3r(body_x, 0.0, -2.0), Quaternionr(0, 0, 0, 1))
     d_far = fake.depth_for_pose(far_pose)
     check("moving the camera moves the wall",
           abs(float(np.median(centre_patch(d_far))) - 1.0) < TOL_M,
-          f"camera 1.0 m from the wall reads "
+          f"body at {body_x:.1f} m puts the camera 1.0 m out; reads "
           f"{float(np.median(centre_patch(d_far))):.4f} m")
 
 col.close()

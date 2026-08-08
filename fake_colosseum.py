@@ -147,12 +147,21 @@ class FakeClient(object):
         self.n_pose_calls += 1
 
     def depth_for_pose(self, pose):
+        """Render from where the CAMERA is, not where the airframe is.
+
+        settings.json mounts camera "0" `COLOSSEUM_CAM_OFFSET` forward of the
+        vehicle origin, so real Unreal captures from there. The backend sits
+        the body back by the same amount; the two cancel. Modelling the mount
+        here is what keeps that cancellation under test -- drop it and the
+        stand-in silently renders from the wrong place.
+        """
         pos = np.array([pose.position.x_val, pose.position.y_val,
                         pose.position.z_val])
         q = (pose.orientation.x_val, pose.orientation.y_val,
              pose.orientation.z_val, pose.orientation.w_val)
         R = quat_to_matrix_independent(q)
-        d = analytic_planar_depth(pos, R, self.plane_point, self.plane_normal,
+        eye = pos + C.COLOSSEUM_CAM_OFFSET * R[:, 0]      # body x is forward
+        d = analytic_planar_depth(eye, R, self.plane_point, self.plane_normal,
                                   CENTRES)
         return np.where(np.isfinite(d), d, SKY).astype(np.float32)
 

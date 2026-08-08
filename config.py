@@ -72,6 +72,13 @@ COLOSSEUM_PORT = 41451
 COLOSSEUM_VEHICLE = "Drone1"
 COLOSSEUM_CAMERA = "0"
 COLOSSEUM_TIMEOUT = 30         # s, RPC timeout
+# Metres to hold the airframe BEHIND the camera when mirroring the pose.
+# Found by testing against a real Blocks build: mirroring the camera pose
+# directly puts the vehicle origin exactly where the camera is, so every frame
+# is filled with the drone's own mesh. Offsetting the body backwards along the
+# view direction moves the mesh out of shot. Must match the Cameras."0".X
+# value in settings.json, which the generator below keeps in step.
+COLOSSEUM_CAM_OFFSET = 0.8
 # Unreal measures NED from the PlayerStart. If the UE level's origin doesn't
 # line up with this sim's origin, put the sim-frame offset here.
 COLOSSEUM_ORIGIN_OFFSET = np.array([0.0, 0.0, 0.0])
