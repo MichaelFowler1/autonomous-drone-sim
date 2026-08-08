@@ -4,3 +4,4 @@ venv/
 .venv/
 *.png
 !demo_snapshot.png
+textures/

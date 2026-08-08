@@ -7,8 +7,10 @@ commands while it flies.
 ![snapshot](demo_snapshot.png)
 
 *Left: the map the drone built from scratch — grey is confirmed free, red is
-obstacle, dark is still unknown, the star is its current goal. Right: the
-onboard RGB and depth camera. The drone has never been told where anything is.*
+obstacle, dark is still unknown, the star is its current goal. The small round
+blobs are trees, lamp posts and parked cars; the rectangles are buildings.
+Right: the onboard RGB and depth camera. The drone has never been told where
+anything is.*
 
 ## Quick start
 
@@ -83,7 +85,8 @@ blacklists the current goal, and climbs to try to clear whatever is pinning it.
 | `safety.py` | Reactive obstacle guards |
 | `autopilot.py` | Mission state machine |
 | `commander.py` | Natural-language → structured commands |
-| `world.py` | Procedural building layout |
+| `world.py` | Procedural city: textured buildings, roofs, trees, props |
+| `textures.py` | Generates the facade/ground/roof textures on first run |
 | `viz.py` | Map and camera windows |
 | `test_flight.py` | Controller checks: hover, tracking, axis signs |
 | `test_mission.py` | Full command sequence, collisions, exploration convergence |
@@ -99,11 +102,17 @@ results. Current numbers on the default world:
 
 - Hover error 4 mm, waypoint error 3 mm, yaw error < 0.1°
 - Every command reaches its target state; return-to-home lands within 0.6 m
-- **Zero collision contacts** over a full 600-second autonomous exploration
+- **Zero collision contacts** over a full 600-second autonomous exploration,
+  including the trees, lamp posts and parked cars
 - Explores until no frontiers remain, ending around 60% of the *grid* — which
   is roughly 90% of the reachable area, since a third of the grid lies outside
   the boundary walls and building interiors are never visible
-- Runs about 9× faster than real time headless
+- Deterministic: same seed, same trajectory, bit-identical occupancy grid
+
+Headless speed depends heavily on the machine and on `WORLD_DETAIL`. Measured
+run-to-run spread on one desktop was wide enough (77–192 s of wall time for the
+same 600 s of simulation) that a single number would be misleading — time your
+own box rather than trusting a headline multiple.
 
 ## Photorealistic camera (Colosseum + UE5)
 
@@ -231,6 +240,34 @@ angles the drone flies, so it's recorded and pinned by the test rather than
 fixed, since changing the ray model would perturb the verified baseline.
 Unreal samples pixel centres, so the Colosseum backend is the one that matches
 what `mapping.py` already assumes.
+
+## The world
+
+Four building archetypes (plain slab, stepped setback tower, gabled block,
+round tower) chosen to suit each footprint, plus trees, lamp posts and parked
+cars. Facades, ground, roofing and foliage are textured; `textures.py`
+generates the PNGs procedurally on first run, so there are no binary assets in
+the repo and the palette follows config rather than a fixed file.
+
+The props are real collision geometry, not decals. They're placed with the
+same spacing rule as buildings and kept clear of the pad, and the drone still
+completes the mission with zero collision contacts.
+
+Building **positions and footprints are unchanged** from the original box
+world: they come off the same RNG stream in the same order, so a given seed
+lays out the same city it always did. Everything cosmetic draws from a second,
+independent RNG. That's deliberate — it means the look changed without
+disturbing the flight and mapping behaviour that was already verified.
+
+```python
+WORLD_DETAIL = "full"     # "full" | "lite"
+```
+
+`lite` keeps the same building footprints but drops the props and roof detail,
+which takes the world from ~150 bodies down to ~23. Rendering measures 7.5 to
+11.5 ms a frame depending on detail and how much of the view is textured, so
+`lite` is worth reaching for when you're iterating and want the sim back at
+full speed.
 
 ## Tuning
 

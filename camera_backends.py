@@ -236,6 +236,10 @@ class PyBulletCamera(CameraBackend):
             viewMatrix=view, projectionMatrix=proj,
             renderer=self.renderer,
             flags=p.ER_NO_SEGMENTATION_MASK,
+            lightDirection=C.CAM_LIGHT_DIR,
+            lightAmbientCoeff=C.CAM_LIGHT_AMBIENT,
+            lightDiffuseCoeff=C.CAM_LIGHT_DIFFUSE,
+            lightSpecularCoeff=C.CAM_LIGHT_SPECULAR,
             physicsClientId=self.client,
         )
         rgb = np.reshape(np.array(rgba, dtype=np.uint8), (h, w, 4))[:, :, :3]

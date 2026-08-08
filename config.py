@@ -38,6 +38,14 @@ CAM_FAR = 18.0
 CAM_PITCH = np.deg2rad(-8.0)   # slight downward tilt
 CAM_MAX_RANGE = 14.0      # trusted sensing range for mapping
 
+# TINY_RENDERER lighting. The stock defaults render the world dark enough that
+# facades and foliage lose contrast, which costs the vision model detail and
+# makes the depth view harder to read. Affects RGB only -- depth is geometric.
+CAM_LIGHT_DIR = [0.6, 0.5, 1.0]
+CAM_LIGHT_AMBIENT = 1.1
+CAM_LIGHT_DIFFUSE = 0.7
+CAM_LIGHT_SPECULAR = 0.05
+
 # Which renderer produces the onboard frames. "pybullet" keeps the repo
 # standalone (no Unreal install needed); "colosseum" pulls photorealistic
 # frames from UE5 over RPC and falls back to pybullet if it can't connect.
@@ -80,6 +88,12 @@ CRUISE_ALTITUDE = 2.0         # m
 WORLD_HALF_EXTENT = 25.0   # metres from origin to boundary wall
 N_BUILDINGS = 18
 WORLD_SEED = 7
+# "full" gives varied rooflines plus trees, lamp posts and parked cars.
+# "lite" keeps the same building footprints but drops the props and roof
+# detail, which roughly halves the number of bodies TINY_RENDERER has to
+# rasterise -- worth it when you're iterating and want the sim back at full
+# speed. Building positions are identical either way.
+WORLD_DETAIL = "full"      # "full" | "lite"
 HOME = np.array([0.0, 0.0, 0.0])
 
 # ---------------------------------------------------------------- llm
