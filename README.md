@@ -1,5 +1,7 @@
 # Autonomous exploring drone
 
+[![tests](https://github.com/MichaelFowler1/autonomous-drone-sim/actions/workflows/tests.yml/badge.svg)](https://github.com/MichaelFowler1/autonomous-drone-sim/actions/workflows/tests.yml)
+
 A quadrotor that takes off into an unknown city, explores it alone using
 nothing but its onboard camera, builds a map as it flies, avoids everything in
 its way, and takes plain-English orders — including *"go to the blue

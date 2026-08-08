@@ -1,0 +1,80 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Nightly, so the slow full-mission run happens without gating pushes.
+    - cron: "0 4 * * *"
+
+jobs:
+  fast:
+    name: fast suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+
+      - name: Install system libraries
+        # OpenCV's normal wheel links against libGL, which a headless runner
+        # doesn't ship. Installing them keeps requirements.txt honest rather
+        # than swapping in opencv-python-headless only for CI.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libgl1 libglib2.0-0
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Frame conversions (z-up <-> NED)
+        run: python test_frames.py
+
+      - name: Pixel-to-world projection
+        run: python test_vision_geometry.py
+
+      - name: Depth agreement across both renderers
+        run: python test_depth_agreement.py
+
+      - name: A slow renderer never stalls the control loop
+        run: python test_camera_async.py
+
+      - name: Flight controller
+        run: python test_flight.py
+
+  mission:
+    name: full 600s mission
+    # The headline check -- every command path, plus collision and exploration
+    # convergence over ten simulated minutes. Too slow to gate every push, so
+    # it runs nightly and on demand.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+
+      - name: Install system libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libgl1 libglib2.0-0
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Mission, collisions, exploration convergence
+        run: python test_mission.py
