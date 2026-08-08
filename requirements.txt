@@ -4,3 +4,7 @@ opencv-python>=4.8
 # optional -- only needed for natural-language commands and camera descriptions
 anthropic>=0.40
 pillow>=10.0
+# optional -- only for CAMERA_BACKEND = "colosseum". The client itself comes
+# from a Colosseum checkout (`pip install -e PythonClient`, imports as
+# `airsim`); this is the transport it needs. See README.
+# msgpack-rpc-python>=0.4.1

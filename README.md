@@ -76,6 +76,7 @@ blacklists the current goal, and climbs to try to clear whatever is pinning it.
 | `main.py` | Entry point and the main loop |
 | `config.py` | Every tunable parameter |
 | `drone.py` | Rigid-body quadrotor, mixer, controller, camera |
+| `camera_backends.py` | PyBullet and Colosseum/UE5 renderers behind one interface |
 | `mapping.py` | Depth → virtual scan → log-odds occupancy grid |
 | `exploration.py` | Frontier detection, clustering, scoring |
 | `planning.py` | A*, string-pulling, waypoint following |
@@ -86,6 +87,10 @@ blacklists the current goal, and climbs to try to clear whatever is pinning it.
 | `viz.py` | Map and camera windows |
 | `test_flight.py` | Controller checks: hover, tracking, axis signs |
 | `test_mission.py` | Full command sequence, collisions, exploration convergence |
+| `test_frames.py` | z-up ↔ NED conversion round-trips |
+| `test_depth_agreement.py` | Both renderers report the same metres |
+| `test_camera_async.py` | A slow renderer never stalls the control loop |
+| `fake_colosseum.py` | Stand-in RPC server so those two run without Unreal |
 
 ## Verified behaviour
 
@@ -100,6 +105,133 @@ results. Current numbers on the default world:
   the boundary walls and building interiors are never visible
 - Runs about 9× faster than real time headless
 
+## Photorealistic camera (Colosseum + UE5)
+
+The renderer is swappable. `config.py` picks it:
+
+```python
+CAMERA_BACKEND = "pybullet"     # "pybullet" | "colosseum"
+```
+
+`pybullet` is the default so the repo still runs standalone with nothing else
+installed. `colosseum` pulls frames from Unreal Engine 5 over RPC instead, and
+falls back to the PyBullet renderer with a printed warning if it can't reach a
+running session, so switching it on never breaks a run.
+
+PyBullet keeps the physics and the flight controller either way. Colosseum is
+only the renderer: each frame the drone's camera pose gets mirrored into Unreal
+with `simSetVehiclePose` and an image comes back. The verified controller is
+untouched, and the heavy renderer stays droppable.
+
+### Installing it on Windows
+
+The quick path, if you just want frames:
+
+1. Grab a prebuilt **Blocks** binary from the Colosseum releases page. No
+   Unreal or Visual Studio needed.
+2. `pip install msgpack-rpc-python`, then install the Python client from a
+   Colosseum checkout with `pip install -e PythonClient`. It imports as
+   `airsim`.
+3. Run the binary, then run this sim with `CAMERA_BACKEND = "colosseum"`.
+
+The full path, needed for your own photorealistic levels:
+
+1. Visual Studio 2022 with **Desktop development with C++** and the Windows
+   SDK.
+2. Unreal Engine **5.2** through the Epic Games Launcher. The Colosseum main
+   branch targets 5.2 specifically, so a newer engine may not build.
+3. Clone and build the plugin from an *x64 Native Tools Command Prompt for VS
+   2022*:
+
+   ```
+   git clone https://github.com/CodexLabsLLC/Colosseum.git
+   cd Colosseum
+   build.cmd
+   ```
+
+4. Open `Unreal\Environments\Blocks\Blocks.uproject` with UE 5.2, let it build
+   the plugin, and hit Play. Any UE5 level works once the AirSim plugin is in
+   it, which is the whole point: drop in a photoscanned environment and the
+   drone flies through that instead.
+
+### settings.json
+
+Colosseum reads `Documents\AirSim\settings.json`. This repo generates the one
+that matches its camera:
+
+```bash
+python camera_backends.py --settings
+```
+
+Two details in there are worth understanding, because both fail quietly:
+
+- **FOV is horizontal.** `config.CAM_FOV` is 75 degrees *vertical*, which is
+  what `mapping.py` builds its per-pixel rays from. Unreal's `FOV_Degrees` is
+  *horizontal*. At 160x120 that's 91.309 degrees, not 75. Copy the vertical
+  number straight across and the view quietly narrows, which shows up as an
+  occupancy grid that's subtly too small in azimuth.
+- **The camera sits at the vehicle origin** with zero rotation. The 0.13 m
+  forward offset and the 8 degree down-pitch stay in `camera_basis()`, shared
+  by both backends, and what gets mirrored into Unreal is the *camera* pose
+  rather than the airframe pose. That makes the two renderers geometrically
+  identical by construction instead of by two sets of numbers agreeing.
+
+### Frame rate
+
+UE5 over RPC is nowhere near the 10 Hz that TINY_RENDERER manages, so the
+render runs on a background thread. `render_camera()` drops off the latest pose
+and immediately returns the most recent completed frame. The 240 Hz control
+loop never waits on Unreal, which is the point: a blocking RPC in that loop
+would wreck the timing the collision-free guarantee depends on.
+
+The consequence is that frames arrive slightly stale, so a frame has to be
+mapped against the pose it was *rendered* from, not the drone's current pose.
+`drone.frame_basis()` returns that pose and `main.py` uses it. Mixing the two
+smears the occupancy grid. For the synchronous PyBullet backend the two are
+identical, so nothing changes there.
+
+`COLOSSEUM_MAX_FPS` caps the render thread so it can't monopolise the GPU.
+
+### GPU budget
+
+A UE5 scene runs about 4 to 6 GB, which fits a 10 GB 3080 fine but doesn't
+leave room for much else. In particular, don't also load a local 7B vision
+model at fp16, which wants roughly 14 GB on its own. Either quantise it to
+4-bit or keep the vision calls on the API, which is what `commander.py`
+already does.
+
+### Checking the swap
+
+```bash
+python test_frames.py            # z-up <-> NED conversion round-trips
+python test_depth_agreement.py   # both renderers report the same metres
+python test_camera_async.py      # a slow renderer never stalls the control loop
+```
+
+None of them needs Unreal running. `test_camera_async.py` stands in a renderer
+that takes 50 ms a frame, roughly what a real UE5 scene costs, and checks two
+seconds of 240 Hz control still spends under a millisecond inside
+`render_camera()` in total. It also pulls the RPC out from under the camera
+mid-flight to confirm a dropped frame leaves the last good one in place instead
+of taking the drone down. `test_depth_agreement.py` talks to a stand-in RPC
+server that returns what Colosseum sends over the wire, so the real decode and
+pose-conversion path gets exercised; add `--live` to run the same assertions
+against an actual UE5 session with a wall 5 m in front of the player start.
+
+Both tests carry deliberate mutations to prove they'd catch the real failures.
+Linearising `DepthPlanar` a second time turns a 5 m wall into -0.02 m, and
+dropping the NED flip moves the wall by 4.75 m. Either one fails the suite
+loudly rather than producing a plausible-looking depth image.
+
+One measured quirk, pre-existing and not from the swap: `mapping.py` and
+`safety.py` trace rays through pixel *centres*, while TINY_RENDERER samples
+half a pixel off that. Square-on to a wall it cancels; at 33 degrees obliquity
+it's worth about 290 mm. That's still well under one 0.25 m map cell at the
+angles the drone flies, so it's recorded and pinned by the test rather than
+fixed, since changing the ray model would perturb the verified baseline.
+Unreal samples pixel centres, so the Colosseum backend is the one that matches
+what `mapping.py` already assumes.
+
 ## Tuning
 
 Most of what you'd want to change is in `config.py`. `MAX_SPEED_XY` and
@@ -112,8 +244,8 @@ it keeps from walls.
 
 The interfaces are deliberately narrow, so pieces can be swapped out:
 
-- **Photorealistic camera** — replace the PyBullet renderer in
-  `drone.render_camera()` with Colosseum/AirSim on UE5. Nothing else changes.
+- **Photorealistic camera** — done, see above. `camera_backends.py` has both
+  renderers behind one interface and `CAMERA_BACKEND` switches them.
 - **Learned exploration** — `exploration.py` returns a goal; swap the frontier
   heuristic for a trained policy and keep the rest.
 - **Real hardware path** — replace the controller and physics with PX4 SITL over
