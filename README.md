@@ -1,16 +1,37 @@
 # Autonomous exploring drone
 
-A quadrotor that takes off, explores an unknown environment on its own using
-only its onboard camera, builds a map as it goes, and takes plain-English
-commands while it flies.
+A quadrotor that takes off into an unknown city, explores it alone using
+nothing but its onboard camera, builds a map as it flies, avoids everything in
+its way, and takes plain-English orders — including *"go to the blue
+building"*, where it finds the building itself.
 
-![snapshot](demo_snapshot.png)
+![the simulated city](docs/images/hero.png)
 
-*Left: the map the drone built from scratch — grey is confirmed free, red is
-obstacle, dark is still unknown, the star is its current goal. The small round
-blobs are trees, lamp posts and parked cars; the rectangles are buildings.
-Right: the onboard RGB and depth camera. The drone has never been told where
-anything is.*
+Everything below runs on one desktop. No cloud, no API key, no dataset.
+
+- **A real flight controller.** Position → velocity → attitude → body rates →
+  four individual motor thrusts, at 240 Hz. Not a "move the box" cheat.
+- **It has never been told where anything is.** Obstacles come from the depth
+  camera alone, ray-traced into an occupancy grid it builds as it goes.
+- **Zero collisions** across a full 600-second autonomous exploration.
+- **Plain English, running locally.** A 7B model on the same GPU turns "take us
+  up to five metres" into a command in ~390 ms. It works with no model at all.
+- **It can fly to something it can only see**, with the vision model choosing
+  *where* and the verified controller still doing all the flying.
+
+![what the drone works from](docs/images/onboard-camera.png)
+
+*What the drone actually gets. The mapper reads the small RGB and depth frames
+ten times a second; the third frame is rendered only when a language model
+needs to look at something.*
+
+Below: the map it builds from that, starting from nothing.
+
+![exploration over time](docs/images/exploration.png)
+
+*Grey is confirmed free, red is obstacle, dark is still unknown. Rectangles are
+buildings; the small round blobs are trees, lamp posts and parked cars it found
+on its own. It stops when no reachable frontier is left.*
 
 ## Quick start
 
@@ -415,6 +436,8 @@ whole reply, and retries once without JSON mode for endpoints that reject it.
 
 ## The world
 
+![the world, before and after](docs/images/world-before-after.png)
+
 Four building archetypes (plain slab, stepped setback tower, gabled block,
 round tower) chosen to suit each footprint, plus trees, lamp posts and parked
 cars. Facades, ground, roofing and foliage are textured; `textures.py`
@@ -448,6 +471,50 @@ Most of what you'd want to change is in `config.py`. `MAX_SPEED_XY` and
 `FRONTIER_SIZE_WEIGHT` shifts it between "sweep the nearby area thoroughly" and
 "go after the biggest unexplored region". `BODY_RADIUS` sets how much clearance
 it keeps from walls.
+
+## Things that bit me
+
+Kept here because the bugs were more interesting than the features, and every
+one of them was found by measuring rather than reasoning.
+
+**The GUI was starving the model.** Commands parsed in 0.4 s on an idle GPU and
+20.6 s with the simulator window open — enough to blow the 12 s timeout on every
+command. The cause wasn't the model, the network or the prompt: PyBullet's 3D
+window renders flat out and takes the whole card. Shadows were the expensive
+part. Turning them off brought it to 0.2 s, a 100× swing from one line.
+
+**A greedy regex that only broke on success.** Asked to find "a building" in a
+street full of them, a grounding model replies with *one JSON object per
+building*. `{.*}` spanned them all into invalid JSON. The obvious fix, `{.*?}`,
+breaks the nested `args` object in every command instead — so neither regex
+works, and it needed a brace-balanced scan that respects string literals. It
+only showed up once the model got good enough to find several targets at once.
+
+**Telling a vision model what it was looking at.** The prompt helpfully listed
+the scene contents as context. A large model treats that as framing; a 7B model
+read the list and echoed it straight back instead of looking at the image. The
+prompt now gives the viewpoint and never the answer.
+
+**The camera the model saw wasn't the camera the drone flies with.** Frames
+were being handed over at 160×120, nearest-upscaled 4× — a wall of hard-edged
+blocks, which is why early descriptions called the buildings "stacked cardboard
+boxes". Vision calls now render their own 480×360 frame from the same pose. The
+flight loop pays nothing: it still reads 160×120 at 6.7 ms, and the 56 ms
+vision frame renders only when something asks to look.
+
+**A half-pixel that only mattered off-axis.** Chasing a 40 mm depth
+discrepancy turned up a pre-existing detail: `mapping.py` traces rays through
+pixel *centres*, while PyBullet's renderer samples half a pixel off that.
+Square-on to a wall it cancels; at 33° obliquity it's worth ~290 mm. Still
+under one 0.25 m map cell at the angles the drone flies, so it's measured and
+pinned by a test rather than "fixed" — changing the ray model would have
+perturbed a verified baseline for a sub-cell effect.
+
+**VRAM lies.** Ollama reported 5.8 GB for the model; the card said otherwise.
+Measured by difference — desktop idle at 2.2 GB, 9.5 GB with the model loaded —
+it actually costs ~7.2 GB. The gap is KV cache and context buffers that don't
+show up in the reported figure, and on a 10 GB card that gap is the difference
+between working and thrashing.
 
 ## Where this goes next
 
