@@ -12,6 +12,7 @@ import pybullet as p
 
 import config as C
 import viz
+import vision
 from autopilot import Autopilot, LANDED
 from commander import Command, Commander, keyword_parse
 from drone import Quadrotor
@@ -94,6 +95,23 @@ def main():
                     if rgb is None:
                         rgb, depth = drone.render_camera()
                     print("[drone] " + cmdr.llm.describe_view(rgb))
+                elif cmd.action == "seek":
+                    # Vision picks the destination; from here down it is an
+                    # ordinary waypoint, so the planner and the safety guards
+                    # stay in charge of actually getting there.
+                    rgb, depth = drone.render_camera()
+                    eye, fwd, up, right = drone.frame_basis()
+                    target = str(cmd.args.get("target", "")).strip()
+                    goal, note = vision.seek(cmdr.llm, target, rgb, depth,
+                                             eye, fwd, up, right)
+                    if goal is None:
+                        print(f"[drone] Can't head for that -- {note}")
+                    else:
+                        print(f"[drone] Found {note}")
+                        ap_.handle(Command("goto",
+                                           {"x": float(goal[0]), "y": float(goal[1]),
+                                            "z": float(goal[2])},
+                                           say=None))
                 else:
                     ap_.handle(cmd)
 

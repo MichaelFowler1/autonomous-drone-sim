@@ -112,6 +112,15 @@ LLM_TIMEOUT = 12          # s, per request
 # runs, so it gets a much longer leash than command parsing.
 LLM_VISION_TIMEOUT = 90   # s
 
+# ------------------------------------------------------------ visual seeking
+# Turning "go to the blue building" into a goal. The vision model only picks
+# the goal; the planner, the safety guards and the controller are untouched,
+# so a misidentified target is a wrong destination, never a collision.
+VISUAL_STANDOFF = 4.0       # m, stop this far short of the thing you aimed at
+VISUAL_MIN_RANGE = 1.5      # m, closer than this and you're already there
+VISUAL_MIN_ALTITUDE = 1.0   # m, goal altitude clamp
+VISUAL_MAX_ALTITUDE = 8.0   # m
+
 # Which service interprets plain-English commands. "auto" takes the first one
 # below that has a usable key (or, for ollama, a reachable server) and falls
 # back to the offline keyword parser if none do -- so the sim always runs.
@@ -126,13 +135,15 @@ LLM_PROVIDERS = {
         kind="anthropic", model="claude-sonnet-5",
         key_env="ANTHROPIC_API_KEY", vision=True,
         note="paid, best quality, vision"),
-    # Local. Commands go to `model`; `what do you see` needs the separate
-    # vision model, since text models can't read the camera frame. Both must
-    # be pulled (`ollama pull <name>`) or the provider reports why not.
+    # Local. One vision-language model does commands AND looking, so nothing
+    # ever swaps in VRAM -- two 7B models don't fit in 10 GB together, and a
+    # 25 s swap between every command and every look makes visual seeking
+    # unusable. qwen2.5vl also returns coordinates, which plain chat models
+    # can't do and which is what "go to that building" needs.
     "ollama": dict(
         kind="openai", base_url="http://localhost:11434/v1",
-        model="qwen2.5:7b", vision_model="llava:7b", key_env=None,
-        note="local, free forever, no key, no rate limit"),
+        model="qwen2.5vl:7b", vision_model="qwen2.5vl:7b", key_env=None,
+        note="local, free forever, no key, commands + vision in one model"),
     "groq": dict(
         kind="openai", base_url="https://api.groq.com/openai/v1",
         model="llama-3.3-70b-versatile", key_env="GROQ_API_KEY", vision=False,

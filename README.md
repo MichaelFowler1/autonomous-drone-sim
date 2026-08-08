@@ -27,6 +27,7 @@ takeoff              land               stop
 explore              go to 12 -7        orbit 6
 climb to 5 metres    come home          status
 what do you see      quit
+go to the blue building                 fly over to that tree
 ```
 
 Everything works with no API key at all, using a keyword parser. Point it at a
@@ -94,6 +95,8 @@ blacklists the current goal, and climbs to try to clear whatever is pinning it.
 | `test_frames.py` | z-up ↔ NED conversion round-trips |
 | `test_depth_agreement.py` | Both renderers report the same metres |
 | `test_camera_async.py` | A slow renderer never stalls the control loop |
+| `vision.py` | Pixel + depth -> world goal, for flying to what it sees |
+| `test_vision_geometry.py` | Projection round-trips against the renderer |
 | `fake_colosseum.py` | Stand-in RPC server so those two run without Unreal |
 
 ## Verified behaviour
@@ -309,6 +312,59 @@ matters to you, Gemini's free tier is a much stronger vision model for the
 cost of a key. One caveat learned the hard way: don't tell a small vision model
 what's in the shot. An earlier prompt listed the scene contents as context and
 llava simply echoed the list back instead of looking at the image.
+
+### Flying to something it can only see
+
+```
+go to the blue building        fly over to that tree        find the lamp post
+```
+
+No coordinates. The vision model locates the thing in the current camera
+frame, and that pixel becomes a waypoint:
+
+```
+"go to the tall building"
+   -> 'green building' at 17.5 m; flying 14.0 m to within 4 m of it   (1.4 s)
+   -> flew (+6.0,-5.0) to (+12.7,+7.5), 0.0 m from goal
+"go to the submarine"
+   -> refused: qwen2.5vl:7b cannot see 'submarine'
+```
+
+**The vision model only ever chooses *where*.** It hands back a goal and stops
+there; the A* planner, both safety guards and the 240 Hz controller are the
+same verified code that flies every other waypoint. A model that misidentifies
+a building sends the drone to the wrong place — it cannot send it into
+anything, because nothing downstream of the goal changed. The seek flight above
+logged zero collision contacts.
+
+How a phrase becomes a waypoint:
+
+1. `commander.locate()` asks for the target's centre in normalized image
+   coordinates, and explicitly permits "not visible" — a grounding model that
+   always returns coordinates will happily aim at something that isn't there.
+2. `vision.pixel_to_world()` turns that pixel plus its depth into a world
+   point, using the same ray convention as `mapping.py` so the goal lands in
+   the same frame the planner searches.
+3. `vision.target_to_goal()` backs off `VISUAL_STANDOFF` metres — flying *to* a
+   wall is not what "go to that building" means — holds the drone's current
+   altitude so aiming at a rooftop doesn't command a climb, and clamps to the
+   world bounds.
+4. The result is handed to the ordinary `goto` path.
+
+`test_vision_geometry.py` pins step 2 without needing a model or a GPU: it
+places an object, renders it, finds its pixel, projects back through the depth
+buffer, and checks it lands on the object from four viewpoints.
+
+**What it's good at, and what it isn't.** Buildings work well. Small or thin
+targets — trees, lamp posts — get located approximately, often just off the
+object, which is why depth sampling widens its search rather than trusting the
+exact pixel. Asked for "the tall building" it will pick *a* building, not
+reliably the tallest. Treat it as a genuinely useful pointing device, not a
+precision instrument.
+
+Goal updates run at roughly 1 Hz (~1.3 s per grounding call). That's fine for
+choosing a destination and nowhere near enough for closed-loop visual
+servoing — which is exactly why the fast loop stays with the planner.
 
 ### Free tiers drift
 

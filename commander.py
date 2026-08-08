@@ -18,10 +18,11 @@ import urllib.request
 import numpy as np
 
 import config as C
+import vision as VIS
 
 ACTIONS = {
     "takeoff", "land", "goto", "explore", "stop", "return_home",
-    "orbit", "status", "look", "set_altitude",
+    "orbit", "status", "look", "set_altitude", "seek",
 }
 
 SYSTEM_PROMPT = """You are the command interpreter for an autonomous quadrotor \
@@ -39,9 +40,15 @@ Schema:
 
 Args by action:
 - goto:         {"x": float, "y": float, "z": float (optional)}
+- seek:         {"target": "<short description of the thing to fly to>"}
 - orbit:        {"radius": float (optional, default 5), "x": float (optional), "y": float (optional)}
 - set_altitude: {"z": float}
 - all others:   {}
+
+goto is for numeric coordinates the operator gives you. seek is for a thing \
+described visually rather than by coordinates -- "go to the blue building", \
+"fly over to that tree". Put the description in "target" and do NOT invent \
+x/y for it; the drone locates it with its own camera.
 
 Guidance:
 - "explore" / "look around" / "map the area" -> explore
@@ -93,6 +100,15 @@ def keyword_parse(text):
         if len(nums) >= 3:
             args["z"] = nums[2]
         return Command("goto", args, say=f"Flying to ({nums[0]:g}, {nums[1]:g}).")
+    # Same verbs but no coordinates: the operator is pointing at something,
+    # so let the camera find it rather than guessing a waypoint.
+    m = re.search(r"\b(?:go ?to|fly (?:to|over to)|head (?:to|for|over to)|"
+                  r"approach|find|locate)\b\s+(.+)", t)
+    if m and not nums:
+        target = re.sub(r"^(the|that|a|an)\s+", "", m.group(1).strip()).strip(" .!?")
+        if target:
+            return Command("seek", {"target": target},
+                           say=f"Looking for {target}.", raw=text)
     if len(nums) >= 2:
         return Command("goto", {"x": nums[0], "y": nums[1]},
                        say=f"Flying to ({nums[0]:g}, {nums[1]:g}).")
@@ -133,43 +149,111 @@ def _frame_to_png_b64(rgb, size=(640, 480)):
     return base64.standard_b64encode(buf.getvalue()).decode()
 
 
-def _extract_command(raw, text):
-    """Pull a Command out of whatever the model replied with.
+def _extract_json(raw):
+    """Pull the outermost JSON object out of a model reply.
 
-    Free-tier models wrap JSON in code fences and prose far more often than
-    the paid ones, so grab the outermost object rather than trusting the
-    whole reply to parse.
+    Small models wrap JSON in code fences and chat prose far more often than
+    the large ones, so don't trust the whole reply to parse.
     """
-    out = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.M).strip()
+    out = re.sub(r"^```(?:json)?|```$", "", str(raw).strip(), flags=re.M).strip()
     try:
-        data = json.loads(out)
+        return json.loads(out)
     except Exception:
         m = re.search(r"\{.*\}", out, re.S)
         if not m:
             return None
         try:
-            data = json.loads(m.group(0))
+            return json.loads(m.group(0))
         except Exception:
             return None
+
+
+def _extract_command(raw, text):
+    data = _extract_json(raw)
+    if not isinstance(data, dict):
+        return None
     action = data.get("action")
     if action in ACTIONS:
         return Command(action, data.get("args") or {}, data.get("say"), text)
     return None
 
 
+LOCATE_PROMPT = """Find this in the image: "{what}"
+
+Reply with ONLY a JSON object, no prose and no code fences:
+{{"found": true, "point": [x, y], "label": "<what you actually see there>"}}
+
+x and y are the CENTRE of that thing in normalized image coordinates, where
+0.0 0.0 is the top-left corner and 1.0 1.0 is the bottom-right.
+If it is not visible in this image, reply {{"found": false}}.
+Do not guess a location for something you cannot see."""
+
+
 class _Backend:
-    """Common interface. The keyword parser is always the safety net."""
+    """Common interface. The keyword parser is always the safety net.
+
+    `parse` and `_ask_image` are what a backend actually implements; the
+    prompt wording and response handling for looking and locating live here
+    so both providers behave identically.
+    """
 
     enabled = False
     name = "none"
     vision = False
+    vision_model = None
 
     def parse(self, text, context):
         return None
 
-    def describe_view(self, rgb, question=""):
+    def _ask_image(self, rgb, prompt, max_tokens=300):
+        raise NotImplementedError
+
+    def _no_vision(self, rgb):
         return (f"(No vision model configured. Frame is "
                 f"{rgb.shape[1]}x{rgb.shape[0]} px.)")
+
+    def describe_view(self, rgb, question=None):
+        if not self.vision:
+            return self._no_vision(rgb)
+        try:
+            return _console_safe(
+                self._ask_image(rgb, SCENE_HINT + (question or DEFAULT_LOOK)))
+        except Exception as e:
+            return f"(vision call failed: {e})"
+
+    def locate(self, rgb, what):
+        """Find `what` in the frame. Returns (px, py, label) or (None, why).
+
+        Deliberately allows the model to answer "not visible" -- a grounding
+        model that always returns coordinates will happily aim the drone at
+        something that isn't there.
+        """
+        if not self.vision:
+            return None, "no vision model configured"
+        try:
+            raw = self._ask_image(rgb, SCENE_HINT + LOCATE_PROMPT.format(what=what),
+                                  max_tokens=200)
+        except Exception as e:
+            return None, f"vision call failed: {e}"
+
+        data = _extract_json(raw)
+        if data is None:
+            return None, f"could not read a location from: {raw.strip()[:90]!r}"
+        if not data.get("found", True):
+            return None, f"{self.vision_model or self.name} cannot see {what!r}"
+
+        pt = data.get("point") or data.get("center") or data.get("centre")
+        box = data.get("box") or data.get("bbox") or data.get("bounding_box")
+        try:
+            if pt is not None and len(pt) >= 2:
+                px, py = VIS.normalized_to_pixel(pt[0], pt[1])
+            elif box is not None and len(box) >= 4:
+                px, py = VIS.box_centre(box[:4])
+            else:
+                return None, f"no usable coordinates in reply: {raw.strip()[:90]!r}"
+        except (TypeError, ValueError) as e:
+            return None, f"bad coordinates from the model ({e})"
+        return (px, py, str(data.get("label", what))[:60]), None
 
 
 class AnthropicBackend(_Backend):
@@ -204,23 +288,18 @@ class AnthropicBackend(_Backend):
             print(f"[commander] LLM parse failed ({e}); falling back.")
         return None
 
-    def describe_view(self, rgb, question=None):
-        try:
-            question = question or DEFAULT_LOOK
-            b64 = _frame_to_png_b64(rgb)
-            msg = self.client.messages.create(
-                model=self.model,
-                max_tokens=300,
-                messages=[{"role": "user", "content": [
-                    {"type": "image", "source": {"type": "base64",
-                                                 "media_type": "image/png", "data": b64}},
-                    {"type": "text", "text": SCENE_HINT + question},
-                ]}],
-            )
-            return _console_safe(
-                "".join(b.text for b in msg.content if b.type == "text").strip())
-        except Exception as e:
-            return f"(vision call failed: {e})"
+    def _ask_image(self, rgb, prompt, max_tokens=300):
+        b64 = _frame_to_png_b64(rgb)
+        msg = self.client.messages.create(
+            model=self.model,
+            max_tokens=max_tokens,
+            messages=[{"role": "user", "content": [
+                {"type": "image", "source": {"type": "base64",
+                                             "media_type": "image/png", "data": b64}},
+                {"type": "text", "text": prompt},
+            ]}],
+        )
+        return "".join(b.text for b in msg.content if b.type == "text").strip()
 
 
 class OpenAICompatBackend(_Backend):
@@ -321,24 +400,21 @@ class OpenAICompatBackend(_Backend):
             print(f"[commander] LLM parse failed ({e}); falling back.")
         return None
 
-    def describe_view(self, rgb, question=None):
-        if not self.vision:
-            hint = (f" Pull one with: ollama pull {self.vision_model}"
-                    if self.vision_model else
-                    " Set LLM_PROVIDER to a vision model -- gemini is the free one.")
-            return f"({self.name} has no vision model available.{hint})"
-        try:
-            question = question or DEFAULT_LOOK
-            b64 = _frame_to_png_b64(rgb)
-            raw = self._chat([{"role": "user", "content": [
-                {"type": "text", "text": SCENE_HINT + question},
-                {"type": "image_url",
-                 "image_url": {"url": f"data:image/png;base64,{b64}"}},
-            ]}], 300, want_json=False, model=self.vision_model or self.model,
-                timeout=C.LLM_VISION_TIMEOUT)
-            return _console_safe(raw.strip())
-        except Exception as e:
-            return f"(vision call failed: {e})"
+    def _no_vision(self, rgb):
+        hint = (f" Pull one with: ollama pull {self.vision_model}"
+                if self.vision_model else
+                " Set LLM_PROVIDER to a vision model -- gemini is the free one.")
+        return f"({self.name} has no vision model available.{hint})"
+
+    def _ask_image(self, rgb, prompt, max_tokens=300):
+        b64 = _frame_to_png_b64(rgb)
+        return self._chat([{"role": "user", "content": [
+            {"type": "text", "text": prompt},
+            {"type": "image_url",
+             "image_url": {"url": f"data:image/png;base64,{b64}"}},
+        ]}], max_tokens, want_json=False,
+            model=self.vision_model or self.model,
+            timeout=C.LLM_VISION_TIMEOUT).strip()
 
 
 def make_llm(provider=None):
