@@ -158,6 +158,37 @@ g_near, why2 = V.target_to_goal(80, 60, near, eye, f, u, r)
 check("a target already within reach is refused", g_near is None, why2)
 
 p.disconnect(cid)
+print("\n=== model reply parsing ===")
+# A grounding model asked to find "a building" in a street full of them
+# really does reply with one object per building. A greedy {.*} regex spans
+# them all into invalid JSON; a lazy {.*?} breaks the nested "args" object in
+# a command. Both failure modes are pinned here.
+from commander import _extract_json, _extract_command   # noqa: E402
+
+TWO_OBJECTS = ('{"found": true, "point": [892, 376]}\n'
+               '{"found": true, "point": [545, 120]}')
+FENCED = '```json\n{"action": "explore", "args": {}}\n```'
+PROSE = 'Sure! Here you go:\n{"action": "land"}'
+
+check("two objects back to back: takes the first",
+      (_extract_json(TWO_OBJECTS) or {}).get("point") == [892, 376],
+      "this is the reply that broke seeking in testing")
+check("nested object survives",
+      (_extract_json('{"action": "goto", "args": {"x": 1, "y": 2}}') or {}).get("args") == {"x": 1, "y": 2})
+check("code fences stripped",
+      (_extract_json(FENCED) or {}).get("action") == "explore")
+check("prose before the json is ignored",
+      (_extract_json(PROSE) or {}).get("action") == "land")
+check("a brace inside a string does not end the object",
+      (_extract_json('{"label": "the } building", "found": true}') or {}).get("found") is True)
+check("an escaped quote does not end the string",
+      (_extract_json('{"label": "say \\"hi\\" now", "found": true}') or {}).get("found") is True)
+check("no json at all returns nothing",
+      _extract_json("I cannot help with that.") is None)
+cmd = _extract_command('{"action": "goto", "args": {"x": 3, "y": 4}}', "x")
+check("a nested command still parses", cmd is not None and cmd.args == {"x": 3, "y": 4})
+
+
 print()
 if fails:
     raise SystemExit(f"VISION GEOMETRY FAILED: {fails}")

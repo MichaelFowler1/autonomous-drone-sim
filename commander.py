@@ -149,8 +149,42 @@ def _frame_to_png_b64(rgb, size=(640, 480)):
     return base64.standard_b64encode(buf.getvalue()).decode()
 
 
+def _first_json_object(text):
+    """Span of the first brace-balanced object, ignoring braces inside strings.
+
+    A regex can't do this. `{.*}` spans everything from the first brace to the
+    last, which silently concatenates two objects into invalid JSON -- and a
+    grounding model asked to find "a building" in a street full of them really
+    does reply with one object per building. `{.*?}` fails the other way, on
+    the nested "args" object in a command.
+    """
+    start = text.find("{")
+    if start < 0:
+        return None
+    depth, in_str, esc = 0, False, False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start:i + 1]
+    return None
+
+
 def _extract_json(raw):
-    """Pull the outermost JSON object out of a model reply.
+    """Pull a JSON object out of a model reply.
 
     Small models wrap JSON in code fences and chat prose far more often than
     the large ones, so don't trust the whole reply to parse.
@@ -159,13 +193,14 @@ def _extract_json(raw):
     try:
         return json.loads(out)
     except Exception:
-        m = re.search(r"\{.*\}", out, re.S)
-        if not m:
-            return None
-        try:
-            return json.loads(m.group(0))
-        except Exception:
-            return None
+        pass
+    span = _first_json_object(out)
+    if span is None:
+        return None
+    try:
+        return json.loads(span)
+    except Exception:
+        return None
 
 
 def _extract_command(raw, text):
@@ -253,7 +288,10 @@ class _Backend:
                 return None, f"no usable coordinates in reply: {raw.strip()[:90]!r}"
         except (TypeError, ValueError) as e:
             return None, f"bad coordinates from the model ({e})"
-        return (px, py, str(data.get("label", what))[:60]), None
+        # Models sometimes copy the "<what you see>" placeholder shape from the
+        # prompt back into the answer.
+        label = str(data.get("label") or what).strip().strip("<>").strip()
+        return (px, py, (label or what)[:60]), None
 
 
 class AnthropicBackend(_Backend):

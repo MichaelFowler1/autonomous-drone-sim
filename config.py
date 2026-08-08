@@ -98,7 +98,7 @@ HOME = np.array([0.0, 0.0, 0.0])
 
 # ---------------------------------------------------------------- llm
 LLM_MAX_TOKENS = 400
-# Measured on an idle RTX 3080, qwen2.5:7b answers a command in ~330 ms
+# Measured on an idle RTX 3080, qwen2.5vl:7b answers a command in ~330 ms
 # (worst case ~900 ms). It climbs to 18-20 s when something else is using the
 # GPU -- a game, or a heavy renderer. 12 s is set so contention degrades to
 # the instant keyword parser instead of leaving the operator waiting.

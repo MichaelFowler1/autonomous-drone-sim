@@ -277,41 +277,47 @@ language model is an upgrade, never a dependency.
 
 ### Running it locally with Ollama
 
-No key, no quota, no network. Install Ollama, then pull the two models:
+No key, no quota, no network. Install Ollama, then pull one model:
 
 ```bash
-ollama pull qwen2.5:7b && ollama pull llava:7b
+ollama pull qwen2.5vl:7b
 ```
 
-`qwen2.5:7b` parses commands, `llava:7b` answers `what do you see` — a text
-model can't read the camera frame, which is why they're configured separately.
-Ollama loads whichever is needed and swaps them, so a 10GB card is fine.
+**One model, deliberately.** It handles commands, `what do you see`, *and* the
+coordinate grounding that visual seeking needs. An earlier setup split the work
+between a text model and a separate vision model, which is the obvious design
+and the wrong one: two 7B models don't fit in 10 GB, so every switch between a
+command and a look cost a **25 second VRAM swap**. With one model nothing ever
+swaps. Plain chat models also can't return coordinates at all, which rules them
+out the moment vision starts choosing destinations.
 
-Measured on an idle RTX 3080:
+Measured on an idle RTX 3080, `qwen2.5vl:7b`:
 
 | | |
 |---|---|
-| Command parsing (`qwen2.5:7b`) | **~330 ms** median, 900 ms worst |
+| Command parsing | **~330 ms** median, 900 ms worst |
 | Command accuracy | 10/10 on varied phrasings, no fallbacks |
-| Vision, model already resident | **1.1 s** |
-| Vision, cold (swap into VRAM) | **25 s** |
+| Locating a target in frame | **~1.3 s** |
+| Describing the view | **~5.8 s** |
+| Cold load into VRAM | ~3 s, once |
 
 Those numbers assume the GPU is yours. Sharing it with a game pushed command
 parsing to 18–20 s, which is why `LLM_TIMEOUT` is 12 s: under contention it
 degrades to the instant keyword parser rather than leaving you waiting.
-`LLM_VISION_TIMEOUT` is separate and much longer, because the VRAM swap alone
-can take 25 s and the drone keeps flying throughout.
+`LLM_VISION_TIMEOUT` is separate and much longer, since looking and locating
+are slower and the drone keeps flying throughout.
 
 The provider check verifies the model is actually pulled, not just that the
 server is up: a running Ollama with nothing in it reports exactly that instead
 of failing on your first command.
 
-**On local vision quality.** `llava:7b` reliably identifies buildings, trees
-and colours but will invent details that aren't there. If `what do you see`
-matters to you, Gemini's free tier is a much stronger vision model for the
-cost of a key. One caveat learned the hard way: don't tell a small vision model
-what's in the shot. An earlier prompt listed the scene contents as context and
-llava simply echoed the list back instead of looking at the image.
+**On local vision quality.** A 7B model identifies buildings, trees and colours
+reliably but will invent details that aren't there, and locates small targets
+only approximately. If vision matters to you, Gemini's free tier is much
+stronger for the cost of a key. One caveat learned the hard way: don't tell a
+small vision model what's in the shot. An earlier prompt listed the scene
+contents as context and the model echoed the list straight back instead of
+looking at the image.
 
 ### Flying to something it can only see
 
