@@ -5,7 +5,12 @@ nothing but its onboard camera, builds a map as it flies, avoids everything in
 its way, and takes plain-English orders — including *"go to the blue
 building"*, where it finds the building itself.
 
-![the simulated city](docs/images/hero.png)
+![autonomous flight: chase camera, the map it builds, and the onboard RGB and depth it builds it from](docs/images/flight.gif)
+
+*One flight, four synchronised views. Top left is a chase camera; top right is
+the map being built in real time. The two panels underneath are the entire
+input: a 160×120 RGB frame and its depth. Nothing else — no GPS, no prior map,
+no floor plan.* **[Full 90-second flight →](docs/images/flight.mp4)**
 
 Everything below runs on one desktop. No cloud, no API key, no dataset.
 
@@ -114,6 +119,7 @@ blacklists the current goal, and climbs to try to clear whatever is pinning it.
 | `safety.py` | Reactive obstacle guards |
 | `autopilot.py` | Mission state machine |
 | `commander.py` | Natural-language → structured commands |
+| `cinematic.py` | Offline renderer for stills and video. Never feeds perception |
 | `vision.py` | Pixel + depth → a world goal the planner can fly to |
 | `world.py` | Procedural city: textured buildings, roofs, trees, props |
 | `textures.py` | Generates the facade/ground/roof textures on first run |
@@ -123,7 +129,6 @@ blacklists the current goal, and climbs to try to clear whatever is pinning it.
 | `test_frames.py` | z-up ↔ NED conversion round-trips |
 | `test_depth_agreement.py` | Both renderers report the same metres |
 | `test_camera_async.py` | A slow renderer never stalls the control loop |
-| `vision.py` | Pixel + depth -> world goal, for flying to what it sees |
 | `test_vision_geometry.py` | Projection round-trips against the renderer |
 | `fake_colosseum.py` | Stand-in RPC server so those two run without Unreal |
 
@@ -510,6 +515,33 @@ which takes the world from ~150 bodies down to ~23. Rendering measures 7.5 to
 11.5 ms a frame depending on detail and how much of the view is textured, so
 `lite` is worth reaching for when you're iterating and want the sim back at
 full speed.
+
+### Rendering it nicely
+
+Everything the drone sees stays at 160×120 with no post-processing, because
+that's what it has to fly with. `cinematic.py` is a separate offline path used
+only for stills and video, and it never touches perception.
+
+PyBullet's renderer is CPU software rasterisation — no anti-aliasing, no
+ambient occlusion, no post — so a fast GPU cannot help. What it does give you
+is a depth buffer, which is enough for the two effects that most separate a
+cinematic frame from a debug view:
+
+| | |
+|---|---|
+| 2× supersample, box-filtered down | The only anti-aliasing available here |
+| Sky gradient | Replaces the renderer's flat white void |
+| Aerial perspective | Distance fades toward the sky, which is what reads as scale |
+| Depth of field | Focal plane tracks the median hit distance as the drone moves |
+| Exposure lift, S-curve, vignette | This renderer starts dark |
+
+About 0.5 s a frame at 384×288 and 2×, so the 450-frame video takes a few
+minutes. Regenerate everything with:
+
+```bash
+python tools/make_flight_video.py          # the four-panel video
+python tools/make_docs_images.py           # the stills
+```
 
 ## Tuning
 
