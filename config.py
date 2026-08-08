@@ -97,5 +97,57 @@ WORLD_DETAIL = "full"      # "full" | "lite"
 HOME = np.array([0.0, 0.0, 0.0])
 
 # ---------------------------------------------------------------- llm
-LLM_MODEL = "claude-sonnet-5"
 LLM_MAX_TOKENS = 400
+LLM_TIMEOUT = 20          # s, per request
+
+# Which service interprets plain-English commands. "auto" takes the first one
+# below that has a usable key (or, for ollama, a reachable server) and falls
+# back to the offline keyword parser if none do -- so the sim always runs.
+#
+# Every provider except anthropic speaks the OpenAI chat-completions format,
+# which is why one backend covers all of them. Model names on free tiers drift
+# constantly; if a call 404s on the model, change `model` here, not the code.
+LLM_PROVIDER = "ollama"
+
+LLM_PROVIDERS = {
+    "anthropic": dict(
+        kind="anthropic", model="claude-sonnet-5",
+        key_env="ANTHROPIC_API_KEY", vision=True,
+        note="paid, best quality, vision"),
+    # Local. Commands go to `model`; `what do you see` needs the separate
+    # vision model, since text models can't read the camera frame. Both must
+    # be pulled (`ollama pull <name>`) or the provider reports why not.
+    "ollama": dict(
+        kind="openai", base_url="http://localhost:11434/v1",
+        model="qwen2.5:7b", vision_model="llava:7b", key_env=None,
+        note="local, free forever, no key, no rate limit"),
+    "groq": dict(
+        kind="openai", base_url="https://api.groq.com/openai/v1",
+        model="llama-3.3-70b-versatile", key_env="GROQ_API_KEY", vision=False,
+        note="free tier, very fast"),
+    "cerebras": dict(
+        kind="openai", base_url="https://api.cerebras.ai/v1",
+        model="llama-3.3-70b", key_env="CEREBRAS_API_KEY", vision=False,
+        note="free tier, generous daily tokens"),
+    "gemini": dict(
+        kind="openai",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+        model="gemini-2.5-flash", key_env="GEMINI_API_KEY", vision=True,
+        note="free tier, vision -- the only free option for 'what do you see'"),
+    "openrouter": dict(
+        kind="openai", base_url="https://openrouter.ai/api/v1",
+        model="meta-llama/llama-3.3-70b-instruct:free",
+        key_env="OPENROUTER_API_KEY", vision=False,
+        note="free tier, many models behind one key"),
+    "mistral": dict(
+        kind="openai", base_url="https://api.mistral.ai/v1",
+        model="mistral-small-latest", key_env="MISTRAL_API_KEY", vision=False,
+        note="free tier"),
+}
+
+# Order "auto" tries them in: local first (no key, no quota), then the free
+# hosted tiers, then the paid one.
+LLM_AUTO_ORDER = ["ollama", "groq", "cerebras", "gemini", "openrouter",
+                  "mistral", "anthropic"]
+
+LLM_MODEL = LLM_PROVIDERS["anthropic"]["model"]   # kept for compatibility

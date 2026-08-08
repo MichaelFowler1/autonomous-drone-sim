@@ -29,10 +29,11 @@ climb to 5 metres    come home          status
 what do you see      quit
 ```
 
-Everything works with no API key using a keyword parser. Set
-`ANTHROPIC_API_KEY` and you get real natural language ("head over to that
-cluster of buildings in the northeast and circle it") plus `what do you see`,
-which sends the actual camera frame to a vision model.
+Everything works with no API key at all, using a keyword parser. Point it at a
+language model and you get real natural language ("head over to that cluster of
+buildings in the northeast and circle it") plus `what do you see`, which sends
+the actual camera frame to a vision model. See
+[Commanding it in English](#commanding-it-in-english).
 
 Other ways to run it:
 
@@ -240,6 +241,60 @@ angles the drone flies, so it's recorded and pinned by the test rather than
 fixed, since changing the ray model would perturb the verified baseline.
 Unreal samples pixel centres, so the Colosseum backend is the one that matches
 what `mapping.py` already assumes.
+
+## Commanding it in English
+
+The command layer is provider-agnostic. Every option except Anthropic speaks
+the OpenAI chat-completions format, so one backend covers all of them and
+switching is a config line:
+
+```python
+LLM_PROVIDER = "ollama"   # ollama | groq | cerebras | gemini | openrouter | mistral | anthropic | auto
+```
+
+See what's usable right now, and why the rest aren't:
+
+```bash
+python commander.py
+```
+
+| Provider | Cost | Key | Vision |
+|---|---|---|---|
+| `ollama` | free, local, no quota | none | with a vision model pulled |
+| `groq` | free tier, very fast | `GROQ_API_KEY` | no |
+| `cerebras` | free tier | `CEREBRAS_API_KEY` | no |
+| `gemini` | free tier | `GEMINI_API_KEY` | **yes** |
+| `openrouter` | free tier, many models | `OPENROUTER_API_KEY` | no |
+| `mistral` | free tier | `MISTRAL_API_KEY` | no |
+| `anthropic` | paid | `ANTHROPIC_API_KEY` | yes |
+
+`auto` walks the list, local first, and takes the first one that works. If none
+do, the offline keyword parser handles it and the sim runs regardless — the
+language model is an upgrade, never a dependency.
+
+### Running it locally with Ollama
+
+No key, no quota, no network. Install Ollama, then pull the two models:
+
+```bash
+ollama pull qwen2.5:7b && ollama pull llava:7b
+```
+
+`qwen2.5:7b` parses commands, `llava:7b` answers `what do you see` — a text
+model can't read the camera frame, which is why they're configured separately.
+Ollama loads whichever is needed and swaps them, so a 10GB card is fine.
+
+The provider check verifies the model is actually pulled, not just that the
+server is up: a running Ollama with nothing in it reports exactly that instead
+of failing on your first command.
+
+### Free tiers drift
+
+Rate limits and model names on free tiers change often. If a call 404s on the
+model, edit `model` in `LLM_PROVIDERS` — that's a config line, not a code
+change. Free models also wrap JSON in prose and code fences far more than paid
+ones, so the parser grabs the outermost JSON object rather than trusting the
+whole reply, and retries once without JSON mode for endpoints that reject it.
 
 ## The world
 

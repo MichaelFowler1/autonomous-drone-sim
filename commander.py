@@ -12,6 +12,8 @@ import queue
 import re
 import sys
 import threading
+import urllib.error
+import urllib.request
 
 import numpy as np
 
@@ -98,11 +100,65 @@ def keyword_parse(text):
 
 
 # ------------------------------------------------------------------------- LLM
-class LLMBackend:
-    def __init__(self):
-        self.client = None
-        self.enabled = False
-        key = os.environ.get("ANTHROPIC_API_KEY")
+SCENE_HINT = ("This is the forward camera of a drone flying over a simulated "
+              "city of textured buildings with trees, lamp posts and parked "
+              "cars on the streets. ")
+
+
+def _frame_to_png_b64(rgb, size=(640, 480)):
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.fromarray(rgb).resize(size, Image.NEAREST).save(buf, format="PNG")
+    return base64.standard_b64encode(buf.getvalue()).decode()
+
+
+def _extract_command(raw, text):
+    """Pull a Command out of whatever the model replied with.
+
+    Free-tier models wrap JSON in code fences and prose far more often than
+    the paid ones, so grab the outermost object rather than trusting the
+    whole reply to parse.
+    """
+    out = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.M).strip()
+    try:
+        data = json.loads(out)
+    except Exception:
+        m = re.search(r"\{.*\}", out, re.S)
+        if not m:
+            return None
+        try:
+            data = json.loads(m.group(0))
+        except Exception:
+            return None
+    action = data.get("action")
+    if action in ACTIONS:
+        return Command(action, data.get("args") or {}, data.get("say"), text)
+    return None
+
+
+class _Backend:
+    """Common interface. The keyword parser is always the safety net."""
+
+    enabled = False
+    name = "none"
+    vision = False
+
+    def parse(self, text, context):
+        return None
+
+    def describe_view(self, rgb, question=""):
+        return (f"(No vision model configured. Frame is "
+                f"{rgb.shape[1]}x{rgb.shape[0]} px.)")
+
+
+class AnthropicBackend(_Backend):
+    vision = True
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.model = cfg["model"]
+        self.name = f"anthropic/{self.model}"
+        key = os.environ.get(cfg["key_env"])
         if not key:
             return
         try:
@@ -110,53 +166,217 @@ class LLMBackend:
             self.client = anthropic.Anthropic(api_key=key)
             self.enabled = True
         except Exception as e:
-            print(f"[commander] Anthropic SDK unavailable ({e}); using keyword parser.")
+            print(f"[commander] Anthropic SDK unavailable ({e}).")
 
     def parse(self, text, context):
-        if not self.enabled:
-            return None
         try:
             msg = self.client.messages.create(
-                model=C.LLM_MODEL,
+                model=self.model,
                 max_tokens=C.LLM_MAX_TOKENS,
                 system=SYSTEM_PROMPT,
                 messages=[{"role": "user",
                            "content": f"Drone state: {context}\n\nOperator: {text}"}],
             )
-            out = "".join(b.text for b in msg.content if b.type == "text").strip()
-            out = re.sub(r"^```(?:json)?|```$", "", out, flags=re.M).strip()
-            data = json.loads(out)
-            action = data.get("action")
-            if action in ACTIONS:
-                return Command(action, data.get("args") or {}, data.get("say"), text)
+            raw = "".join(b.text for b in msg.content if b.type == "text")
+            return _extract_command(raw, text)
         except Exception as e:
             print(f"[commander] LLM parse failed ({e}); falling back.")
         return None
 
     def describe_view(self, rgb, question="What do you see? Two sentences max."):
-        """Send the onboard camera frame to a vision model."""
-        if not self.enabled:
-            return ("(No API key set -- vision description needs ANTHROPIC_API_KEY. "
-                    f"Frame is {rgb.shape[1]}x{rgb.shape[0]} px.)")
         try:
-            from PIL import Image
-            buf = io.BytesIO()
-            Image.fromarray(rgb).resize((640, 480), Image.NEAREST).save(buf, format="PNG")
-            b64 = base64.standard_b64encode(buf.getvalue()).decode()
+            b64 = _frame_to_png_b64(rgb)
             msg = self.client.messages.create(
-                model=C.LLM_MODEL,
+                model=self.model,
                 max_tokens=300,
                 messages=[{"role": "user", "content": [
                     {"type": "image", "source": {"type": "base64",
                                                  "media_type": "image/png", "data": b64}},
-                    {"type": "text", "text":
-                        "This is the forward camera of a drone flying in a simulated "
-                        "world of coloured box buildings on a grey ground plane. " + question},
+                    {"type": "text", "text": SCENE_HINT + question},
                 ]}],
             )
             return "".join(b.text for b in msg.content if b.type == "text").strip()
         except Exception as e:
             return f"(vision call failed: {e})"
+
+
+class OpenAICompatBackend(_Backend):
+    """Any service speaking OpenAI chat-completions.
+
+    Covers Ollama, Groq, Cerebras, Gemini, OpenRouter and Mistral from one
+    implementation -- they differ only in base URL, model name and which env
+    var holds the key. Uses urllib so this costs no extra dependency.
+    """
+
+    def __init__(self, cfg, provider):
+        self.cfg = cfg
+        self.base = cfg["base_url"].rstrip("/")
+        self.model = cfg["model"]
+        self.vision = bool(cfg.get("vision"))
+        self.name = f"{provider}/{self.model}"
+        self.vision_model = cfg.get("vision_model")
+        self.vision = bool(cfg.get("vision")) or bool(self.vision_model)
+        self.key = os.environ.get(cfg["key_env"]) if cfg.get("key_env") else None
+        self._no_json_mode = False        # set if the server rejects it once
+        self.detail = ""
+
+        if cfg.get("key_env"):
+            if not self.key:
+                self.detail = f"{cfg['key_env']} not set"
+                return
+            self.enabled = True
+            return
+
+        # Local server: reachable AND actually holding the model. A running
+        # Ollama with nothing pulled would otherwise report ready and then
+        # 404 on the first command.
+        up, models = self._local_models()
+        if not up:
+            self.detail = f"no server on {self.base}"
+            return
+        if not self._have(self.model, models):
+            self.detail = (f"model {self.model!r} not pulled "
+                           f"({len(models)} available)")
+            return
+        if self.vision_model and not self._have(self.vision_model, models):
+            self.vision = False           # commands still work, vision won't
+        self.enabled = True
+
+    def _local_models(self):
+        try:
+            root = self.base[:-3] if self.base.endswith("/v1") else self.base
+            with urllib.request.urlopen(root + "/api/tags", timeout=2.0) as r:
+                data = json.loads(r.read().decode())
+            return True, [m.get("name", "") for m in data.get("models", [])]
+        except Exception:
+            return False, []
+
+    @staticmethod
+    def _have(want, models):
+        """Ollama reports 'qwen2.5:7b'; treat a bare name as ':latest'."""
+        want = want if ":" in want else want + ":latest"
+        return any(m == want or m.split(":")[0] == want.split(":")[0]
+                   for m in models)
+
+    def _post(self, payload):
+        req = urllib.request.Request(
+            self.base + "/chat/completions",
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json",
+                     **({"Authorization": f"Bearer {self.key}"} if self.key else {})},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=C.LLM_TIMEOUT) as r:
+            body = json.loads(r.read().decode())
+        return body["choices"][0]["message"]["content"] or ""
+
+    def _chat(self, messages, max_tokens, want_json, model=None):
+        payload = {"model": model or self.model, "messages": messages,
+                   "max_tokens": max_tokens}
+        if want_json and not self._no_json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        try:
+            return self._post(payload)
+        except urllib.error.HTTPError as e:
+            # Not every free endpoint supports JSON mode. Drop it and retry
+            # once rather than losing the command.
+            if want_json and not self._no_json_mode and e.code in (400, 404, 422):
+                self._no_json_mode = True
+                payload.pop("response_format", None)
+                return self._post(payload)
+            raise
+
+    def parse(self, text, context):
+        try:
+            raw = self._chat(
+                [{"role": "system", "content": SYSTEM_PROMPT},
+                 {"role": "user",
+                  "content": f"Drone state: {context}\n\nOperator: {text}"}],
+                C.LLM_MAX_TOKENS, want_json=True)
+            return _extract_command(raw, text)
+        except Exception as e:
+            print(f"[commander] LLM parse failed ({e}); falling back.")
+        return None
+
+    def describe_view(self, rgb, question="What do you see? Two sentences max."):
+        if not self.vision:
+            hint = (f" Pull one with: ollama pull {self.vision_model}"
+                    if self.vision_model else
+                    " Set LLM_PROVIDER to a vision model -- gemini is the free one.")
+            return f"({self.name} has no vision model available.{hint})"
+        try:
+            b64 = _frame_to_png_b64(rgb)
+            raw = self._chat([{"role": "user", "content": [
+                {"type": "text", "text": SCENE_HINT + question},
+                {"type": "image_url",
+                 "image_url": {"url": f"data:image/png;base64,{b64}"}},
+            ]}], 300, want_json=False, model=self.vision_model or self.model)
+            return raw.strip()
+        except Exception as e:
+            return f"(vision call failed: {e})"
+
+
+def make_llm(provider=None):
+    """Build the configured backend, or the first usable one under "auto"."""
+    provider = (provider or C.LLM_PROVIDER).lower()
+
+    def build(nm):
+        cfg = C.LLM_PROVIDERS.get(nm)
+        if cfg is None:
+            print(f"[commander] unknown LLM_PROVIDER {nm!r}; using keyword parser.")
+            return _Backend()
+        if cfg["kind"] == "anthropic":
+            return AnthropicBackend(cfg)
+        return OpenAICompatBackend(cfg, nm)
+
+    if provider != "auto":
+        b = build(provider)
+        if not b.enabled:
+            why = getattr(b, "detail", "") or "not configured"
+            print(f"[commander] {provider} unavailable: {why}. "
+                  "Using the offline keyword parser.")
+        return b
+
+    for nm in C.LLM_AUTO_ORDER:
+        b = build(nm)
+        if b.enabled:
+            return b
+    return _Backend()
+
+
+def status():
+    """Which providers are usable right now, and why the others aren't."""
+    rows = []
+    for nm in C.LLM_AUTO_ORDER:
+        cfg = C.LLM_PROVIDERS[nm]
+        if cfg["kind"] == "anthropic":
+            ok = bool(os.environ.get(cfg["key_env"]))
+            why = "ready" if ok else f"{cfg['key_env']} not set"
+        elif cfg.get("key_env"):
+            ok = bool(os.environ.get(cfg["key_env"]))
+            why = "ready" if ok else f"{cfg['key_env']} not set"
+        else:
+            b = OpenAICompatBackend(cfg, nm)
+            ok = b.enabled
+            why = "ready" if ok else b.detail
+        rows.append((nm, cfg["model"],
+                     bool(cfg.get("vision")) or bool(cfg.get("vision_model")),
+                     ok, why, cfg.get("note", "")))
+    return rows
+
+
+if __name__ == "__main__":
+    print(f"LLM_PROVIDER = {C.LLM_PROVIDER!r}\n")
+    print(f"  {'provider':<11} {'vision':<7} {'status':<8} {'model':<38} why")
+    for nm, model, vis, ok, why, note in status():
+        print(f"  {nm:<11} {'yes' if vis else 'no':<7} "
+              f"{'READY' if ok else '-':<8} {model:<38} {why}")
+    print()
+    active = make_llm()
+    print(f"active: {active.name if active.enabled else 'keyword parser (offline)'}")
+    for nm, model, vis, ok, why, note in status():
+        if note:
+            print(f"  {nm:<11} {note}")
 
 
 # -------------------------------------------------------------------- frontend
@@ -165,7 +385,7 @@ class Commander:
 
     def __init__(self):
         self.q = queue.Queue()
-        self.llm = LLMBackend()
+        self.llm = make_llm()
         self._stop = threading.Event()
         self.thread = threading.Thread(target=self._reader, daemon=True)
         self.context_fn = lambda: ""
@@ -174,7 +394,7 @@ class Commander:
         if context_fn:
             self.context_fn = context_fn
         self.thread.start()
-        mode = "LLM (Anthropic)" if self.llm.enabled else "keyword parser"
+        mode = self.llm.name if self.llm.enabled else "keyword parser (offline)"
         print(f"[commander] ready -- {mode}. Type a command and press Enter.")
 
     def _reader(self):
