@@ -46,6 +46,21 @@ CAM_LIGHT_AMBIENT = 1.1
 CAM_LIGHT_DIFFUSE = 0.7
 CAM_LIGHT_SPECULAR = 0.05
 
+# Frames sent to a vision model are rendered separately, at higher resolution.
+# 160x120 is the right size for mapping -- it runs 10x a second and the ray
+# tracer doesn't need more -- but upscaling it 4x for the model gave it a
+# blocky mess to interpret, which is a large part of why a 7B model described
+# buildings as "stacked cardboard boxes". This costs nothing in the flight
+# loop: it renders only when you ask to look at something.
+# Keep the same 4:3 aspect or the FOV no longer matches the mapping camera.
+VISION_WIDTH = 480
+VISION_HEIGHT = 360
+
+# PyBullet's GUI window will use the whole GPU if you let it. Shadows are the
+# expensive part; turning them off leaves headroom for a local model sharing
+# the card. Set True if you want the prettier 3D view and aren't running one.
+GUI_SHADOWS = False
+
 # Which renderer produces the onboard frames. "pybullet" keeps the repo
 # standalone (no Unreal install needed); "colosseum" pulls photorealistic
 # frames from UE5 over RPC and falls back to pybullet if it can't connect.

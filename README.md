@@ -54,7 +54,13 @@ thrusts, mixed through an X-configuration mixer and applied to a PyBullet rigid
 body. The attitude loop is the standard SO(3) geometric controller. Hover holds
 to about 4 mm; waypoints track to 3 mm.
 
-**Perception — 10 Hz.** A body-mounted RGB-D camera, pitched down 8°. The depth
+**Perception — 10 Hz.** A body-mounted RGB-D camera, pitched down 8°, at
+160×120. That resolution is chosen for the ray tracer, not for looking at:
+frames sent to a vision model are rendered separately at `VISION_WIDTH` ×
+`VISION_HEIGHT` (480×360) from the same pose, so the flight loop never pays
+for detail only a model needs. The mapping frame costs 6.7 ms and runs
+constantly; the vision frame costs 56 ms and renders only when you ask to
+look at something. The depth
 image is collapsed into a virtual laser scan (only near-horizontal rays, and
 only hits above 0.4 m, so the floor isn't mistaken for a wall) and ray-traced
 into a log-odds occupancy grid: free along the beam, occupied at the endpoint.
@@ -87,6 +93,7 @@ blacklists the current goal, and climbs to try to clear whatever is pinning it.
 | `safety.py` | Reactive obstacle guards |
 | `autopilot.py` | Mission state machine |
 | `commander.py` | Natural-language → structured commands |
+| `vision.py` | Pixel + depth → a world goal the planner can fly to |
 | `world.py` | Procedural city: textured buildings, roofs, trees, props |
 | `textures.py` | Generates the facade/ground/roof textures on first run |
 | `viz.py` | Map and camera windows |
@@ -306,6 +313,32 @@ parsing to 18–20 s, which is why `LLM_TIMEOUT` is 12 s: under contention it
 degrades to the instant keyword parser rather than leaving you waiting.
 `LLM_VISION_TIMEOUT` is separate and much longer, since looking and locating
 are slower and the drone keeps flying throughout.
+
+### The GUI will starve the model if you let it
+
+PyBullet's 3D window renders flat out and takes the whole GPU. Measured with
+the model resident and the sim in GUI mode:
+
+| | |
+|---|---|
+| Command latency, GPU idle | 0.4 s |
+| With the GUI sim running, shadows **on** | **20.6 s** |
+| With the GUI sim running, shadows **off** | **0.2 s** |
+
+So `GUI_SHADOWS = False` is the default. Shadows are the expensive part and
+buy nothing at this scale; turning them off costs nothing visually and is the
+difference between a usable local model and one that times out on every
+command. The RGB/depth/segmentation preview panes are disabled for the same
+reason. Set `GUI_SHADOWS = True` if you want the prettier view and aren't
+running a model on the same card.
+
+VRAM is worth knowing about too. `nvidia-smi` can't attribute VRAM per process
+on Windows, so measure it by difference: this desktop idles at **2.2 GB**, and
+`qwen2.5vl:7b` takes it to **9.5 GB** — about **7.2 GB** for the model, not the
+5.8 GB Ollama reports. The gap is KV cache and context buffers it doesn't
+count. On a 10 GB card that leaves little room, so if you hit trouble, a
+smaller model (`qwen2.5vl:3b`) or running the sim `--headless` while you drive
+it are the two levers.
 
 The provider check verifies the model is actually pulled, not just that the
 server is up: a running Ollama with nothing in it reports exactly that instead

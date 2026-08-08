@@ -221,18 +221,28 @@ class PyBulletCamera(CameraBackend):
         self.renderer = p.ER_TINY_RENDERER if renderer is None else renderer
         self._n_frames = 0
 
-    def render(self, eye, fwd, up, right):
+    def render(self, eye, fwd, up, right, width=None, height=None):
+        """Render from a pose. `width`/`height` override the mapping camera.
+
+        The override exists for vision calls, which want detail; the flight
+        loop keeps the small frame it needs. Same pose and same FOV either
+        way, so a point picked out in a high-resolution frame refers to the
+        same direction in the small one -- which is what lets a target found
+        by the model be looked up in the low-resolution depth image.
+        """
         p = self._p
+        width = C.CAM_WIDTH if width is None else int(width)
+        height = C.CAM_HEIGHT if height is None else int(height)
         view = p.computeViewMatrix(
             cameraEyePosition=list(eye),
             cameraTargetPosition=list(np.asarray(eye) + np.asarray(fwd)),
             cameraUpVector=list(up),
         )
-        aspect = C.CAM_WIDTH / C.CAM_HEIGHT
+        aspect = width / height
         proj = p.computeProjectionMatrixFOV(
             fov=C.CAM_FOV, aspect=aspect, nearVal=C.CAM_NEAR, farVal=C.CAM_FAR)
         w, h, rgba, depth_buf, _ = p.getCameraImage(
-            C.CAM_WIDTH, C.CAM_HEIGHT,
+            width, height,
             viewMatrix=view, projectionMatrix=proj,
             renderer=self.renderer,
             flags=p.ER_NO_SEGMENTATION_MASK,

@@ -142,10 +142,24 @@ def _console_safe(text):
         return text.encode(enc, "replace").decode(enc, "replace")
 
 
-def _frame_to_png_b64(rgb, size=(640, 480)):
+def _frame_to_png_b64(rgb, min_side=480):
+    """Encode a frame for a vision model.
+
+    Only upscales a frame that arrives smaller than `min_side`, and does it
+    bilinearly rather than nearest. The old version hard-resized every frame
+    to 640x480 with NEAREST, which turned a 160x120 mapping frame into a wall
+    of hard-edged blocks -- a large part of why a 7B model called the
+    buildings "stacked cardboard boxes". A frame already rendered at vision
+    resolution is now sent through untouched.
+    """
     from PIL import Image
+    img = Image.fromarray(rgb)
+    if min(img.size) < min_side:
+        scale = min_side / float(min(img.size))
+        img = img.resize((int(img.width * scale), int(img.height * scale)),
+                         Image.BILINEAR)
     buf = io.BytesIO()
-    Image.fromarray(rgb).resize(size, Image.NEAREST).save(buf, format="PNG")
+    img.save(buf, format="PNG")
     return base64.standard_b64encode(buf.getvalue()).decode()
 
 

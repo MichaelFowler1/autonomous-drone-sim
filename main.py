@@ -49,6 +49,19 @@ def main():
     p.setRealTimeSimulation(0, physicsClientId=client)
     if gui:
         p.configureDebugVisualizer(p.COV_ENABLE_GUI, 0, physicsClientId=client)
+        # The GUI window renders flat out and will happily take the whole GPU.
+        # That starves a local language model sharing the card: command parsing
+        # measured 0.4 s with the GPU idle and 20.6 s with this window open.
+        # Shadows are the expensive part and buy nothing here.
+        if not C.GUI_SHADOWS:
+            p.configureDebugVisualizer(p.COV_ENABLE_SHADOWS, 0,
+                                       physicsClientId=client)
+        p.configureDebugVisualizer(p.COV_ENABLE_RGB_BUFFER_PREVIEW, 0,
+                                   physicsClientId=client)
+        p.configureDebugVisualizer(p.COV_ENABLE_DEPTH_BUFFER_PREVIEW, 0,
+                                   physicsClientId=client)
+        p.configureDebugVisualizer(p.COV_ENABLE_SEGMENTATION_MARK_PREVIEW, 0,
+                                   physicsClientId=client)
         p.resetDebugVisualizerCamera(28, 50, -38, [0, 0, 2], physicsClientId=client)
 
     build_world(client, seed=args.seed)
@@ -92,17 +105,21 @@ def main():
                 if cmd.action == "quit":
                     break
                 if cmd.action == "look":
-                    if rgb is None:
-                        rgb, depth = drone.render_camera()
-                    print("[drone] " + cmdr.llm.describe_view(rgb))
+                    print("[drone] " + cmdr.llm.describe_view(
+                        drone.render_vision()))
                 elif cmd.action == "seek":
                     # Vision picks the destination; from here down it is an
                     # ordinary waypoint, so the planner and the safety guards
                     # stay in charge of actually getting there.
+                    #
+                    # The model looks at a high-resolution frame but answers in
+                    # normalized coordinates, so its answer is resolution-free
+                    # and can be looked up in the small mapping depth image.
                     rgb, depth = drone.render_camera()
                     eye, fwd, up, right = drone.frame_basis()
                     target = str(cmd.args.get("target", "")).strip()
-                    goal, note = vision.seek(cmdr.llm, target, rgb, depth,
+                    goal, note = vision.seek(cmdr.llm, target,
+                                             drone.render_vision(), depth,
                                              eye, fwd, up, right)
                     if goal is None:
                         print(f"[drone] Can't head for that -- {note}")

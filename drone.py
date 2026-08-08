@@ -235,6 +235,25 @@ class Quadrotor:
         f = self.render_frame(renderer)
         return f.rgb, f.depth
 
+    def render_vision(self):
+        """A higher-resolution RGB frame from the same pose, for a vision model.
+
+        Separate from `render_camera()` on purpose. The mapping camera runs
+        10x a second and 160x120 is all the ray tracer needs; upscaling that
+        for a model just gives it a blocky mess. This renders only when you
+        ask to look at something, so the flight loop pays nothing for it.
+
+        Falls back to the ordinary frame on a backend that can't resize --
+        Colosseum's resolution is fixed in settings.json.
+        """
+        cam = self.camera
+        basis = self.camera_basis()
+        try:
+            return cam.render(*basis, width=C.VISION_WIDTH,
+                              height=C.VISION_HEIGHT).rgb
+        except TypeError:
+            return cam.render(*basis).rgb
+
     def frame_basis(self):
         """The camera basis the most recent frame was rendered from.
 
