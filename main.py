@@ -147,8 +147,8 @@ def main():
                 return out
             viz.cv2.imwrite(args.snapshot, _np.hstack([_pad(mv), _pad(cv)]))
             print(f"[sim] snapshot -> {args.snapshot}")
-        cs = drone.camera.stats()
-        if cs.get("backend") != "pybullet":
+        cs = drone.camera_stats()
+        if cs and cs.get("backend") != "pybullet":
             print(f"[camera] {cs}")
         drone.close_camera()
         cmdr.stop()

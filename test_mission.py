@@ -23,7 +23,7 @@ def run(secs):
     for _ in range(int(secs*C.SIM_HZ)):
         if step % cam_every == 0:
             rgb, depth = drone.render_camera()
-            eye,f,u,r = drone.camera_basis()
+            eye,f,u,r = drone.frame_basis()   # pose the frame was rendered from
             if eye[2] > C.MIN_MAPPING_ALTITUDE: grid.update(depth,eye,f,u,r)
             ap.update_perception(depth, eye, f, u, r)
         if step % plan_every == 0:

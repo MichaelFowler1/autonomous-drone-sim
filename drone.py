@@ -247,6 +247,10 @@ class Quadrotor:
             return self.camera_basis()
         return self.last_frame.basis
 
+    def camera_stats(self):
+        """Backend stats, or {} if nothing ever rendered. Never builds one."""
+        return {} if self._camera is None else self._camera.stats()
+
     def close_camera(self):
         if self._camera is not None:
             self._camera.close()
